@@ -41,21 +41,21 @@ def write_links(path, text: str) -> None:
 
 def make_throne_links(results: list[Result], username: str = '', password: str = '') -> str:
     """Throne native sing-box outbound profiles, one deep link per row."""
+    return throne_address_links((row.address for row in results if row.working), username, password)
+
+
+def throne_address_links(addresses, username='', password=''):
     import base64
     import json
     links = []
-    seen = set()
-    for result in results:
-        if not result.working or result.address in seen:
-            continue
-        host, port = result.address.rsplit(':', 1)
+    for address in dict.fromkeys(addresses):
+        host, port = address.rsplit(':', 1)
         ipaddress.IPv4Address(host)
         if not 1 <= int(port) <= 65535:
             raise ValueError('Некорректный порт прокси.')
-        profile = {'type':'http', 'server':host, 'server_port':int(port), 'tag':'NetScan ' + result.address}
+        profile = {'type': 'http', 'server': host, 'server_port': int(port), 'tag': 'NetScan ' + address}
         if username:
             profile.update(username=username, password=password)
-        payload = base64.urlsafe_b64encode(json.dumps(profile,ensure_ascii=True,separators=(',',':')).encode()).decode()
+        payload = base64.urlsafe_b64encode(json.dumps(profile, separators=(',', ':')).encode()).decode()
         links.append('throne://add/' + payload)
-        seen.add(result.address)
     return '\n'.join(links)

@@ -45,3 +45,18 @@ def test_local_and_subscribed_profiles_are_listed_but_archived_groups_are_not():
 
     assert [p['id'] for p, _ in subscription_nodes(Client(), None)] == [11, 12]
     assert subscription_nodes(Client(), 1)[0][1] == 'Локальные профили · Default'
+
+
+def test_unavailable_ip_service_falls_back_to_test_url_on_same_profile():
+    class Client:
+        def __init__(self):
+            self.kinds = []
+
+        def request(self, method, path, body):
+            self.kinds.append(body['kind'])
+            assert body['profiles'] == [9]
+            return {'state': 'done', 'id': 42, 'results': [{'id': 9, 'ip_out': '', 'latency_ms': 41}]}
+
+    client = Client()
+    assert check_exit(client, 9, None) == 'Доступен · 41 мс'
+    assert client.kinds == ['ip', 'latency']

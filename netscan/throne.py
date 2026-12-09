@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from netscan.sharing import make_throne_links
+from netscan.sharing import throne_address_links
 
 GROUP = 'NetScan'
 ROUTE = 'NetScan — маршруты'
@@ -159,6 +159,9 @@ class Throne:
         return self.request('GET', 'profiles')['profiles']
 
     def import_proxies(self, results, username, password):
+        return self.import_addresses([r.address for r in results if r.working], username, password)
+
+    def import_addresses(self, addresses, username, password):
         groups = self.request('GET', 'groups')['groups']
         group = next((g for g in groups if g['name'] == GROUP
                       and not g.get('subscription') and not g.get('archived')), None)
@@ -166,10 +169,10 @@ class Throne:
             group = self.request('POST', 'groups', {'name': GROUP})['group']
         group_id = group['id']
         known = {(p['name'], p['address']) for p in self.profiles() if p['group'] == group_id}
-        pending = [row for row in results if (f'NetScan {row.address}', row.address) not in known]
+        pending = [addr for addr in addresses if (f'NetScan {addr}', addr) not in known]
         if not pending:
             return 0, 0
-        links = make_throne_links(pending, username, password)
+        links = throne_address_links(pending, username, password)
         if len(links.encode()) > 900_000:
             raise ThroneError('Выберите меньше прокси для импорта за один раз.')
         reply = self.run('import', '--group', str(group_id), '-', data=links)

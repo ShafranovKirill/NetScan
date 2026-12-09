@@ -1,14 +1,15 @@
 """Home controls for the local Throne instance."""
 import json
+import threading
+import httpx
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
 from qfluentwidgets import FluentIcon, PrimaryPushButton, PushButton as QPushButton, Theme
 from netscan.appearance import ChoiceBox as QComboBox
 
-from netscan.chain_checks import show_chain_dialog
+from netscan.chain_checks import check_exit, show_chain_dialog
 from netscan.source_ui import CLASSIC, SourceDialog
-from netscan.core import test_proxy
 from netscan.throne import GROUP, Throne, ThroneError
 
 
@@ -42,16 +43,21 @@ def restore(client, original):
 
 
 def http_profile(client, address, options, include_credentials):
-    host, port = address.rsplit(':', 1)
-    options.port = int(port)
-    result = test_proxy(host, host + '/32', options)
-    if not result or not result.working:
-        reason = result.status if result else 'порт недоступен'
-        raise ThroneError(f'{address} • {reason}')
-    if result.auth == 'Принята' and not include_credentials:
-        raise ThroneError('Для подключения включите «С логином и паролем» на странице сканирования.')
-    user, password = (options.username, options.password) if include_credentials else ('', '')
-    _, failed = client.import_proxies([result], user, password)
+    user = password = ''
+    # Probe the proxy's authentication challenge. Its Internet access is tested
+    # below via the actual Throne profile, including when a site blocks HTTP.
+    try:
+        with httpx.Client(proxy=f'http://{address}', trust_env=False, timeout=options.request_timeout) as probe:
+            with probe.stream('HEAD', 'http://example.com/') as response:
+                if response.status_code == 407:
+                    if not include_credentials or not options.username:
+                        raise ThroneError('Источник требует логин и пароль. Введите их в параметрах сканирования.')
+                    user, password = options.username, options.password
+    except httpx.ConnectError:
+        raise ThroneError(f'Нет соединения с источником {address}.') from None
+    except httpx.HTTPError:
+        pass
+    _, failed = client.import_addresses([address], user, password)
     if failed:
         raise ThroneError('Throne не принял HTTP-прокси.')
     groups = {g['id'] for g in client.request('GET', 'groups')['groups']
@@ -59,6 +65,8 @@ def http_profile(client, address, options, include_credentials):
     for profile in client.profiles():
         if (profile['group'] in groups and profile['name'] == f'NetScan {address}'
                 and profile['address'] == address):
+            if not check_exit(client, profile['id'], threading.Event()):
+                raise ThroneError('Источник не подтвердил выход в интернет. Можно сменить источник или проверить VPN через него.')
             return profile['id']
     raise ThroneError('Импортированный прокси не найден в Throne.')
 

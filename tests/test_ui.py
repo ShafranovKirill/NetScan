@@ -269,7 +269,7 @@ def test_chain_picker_filters_nodes_by_subscription_and_name(window, monkeypatch
         ({'id': 43, 'group': 2, 'name': 'West'}, 'Mobile'),
         ({'id': 44, 'group': 2, 'name': 'East'}, 'Mobile'),
     ]
-    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(nodes))
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(({1: "Campus", 2: "Mobile", 3: "Empty"}, nodes)))
     picker = ChainDialog(window, None, window, first_hop='10.0.0.1:3128')
     picker.groups.setCurrentIndex(picker.groups.findData(2))
     picker.search.setText('west')

@@ -46,6 +46,16 @@ def build_payload(node, first_hop, label):
         vpn['tag'] = 'vpn'
         return chain_document(vpn, first_hop, label)
     kind = node.get('type')
+    if kind in ('http', 'socks'):
+        only_keys(node, 'type tag server server_port username password version network')
+        if node.get('version', '5') not in ('5', 5) or node.get('network', 'tcp') not in ('tcp', ''):
+            raise Unsupported('Поддерживается TCP-профиль HTTP или SOCKS5')
+        server = {'address': node['server'], 'port': node['server_port']}
+        if node.get('username'):
+            server['users'] = [{'user': node['username'], 'pass': node.get('password', '')}]
+        return chain_document({'tag': 'vpn', 'protocol': kind, 'settings': {'servers': [server]},
+                               'streamSettings': {'network': 'tcp', 'sockopt': {'dialerProxy': 'academic'}}},
+                              first_hop, label)
     if kind not in ('vless', 'trojan'):
         raise Unsupported('Поддерживаются VLESS и Trojan поверх TCP')
     only_keys(node, 'type tag server server_port uuid flow packet_encoding password tls transport multiplex')
@@ -95,30 +105,45 @@ def import_payload(client, group, payload):
     return ids[0]
 
 
-def check_exit(client, profile_id, stop):
-    job = client.request('POST', 'tests', {'profiles': [profile_id], 'kind': 'ip'})
+def profile_test(client, profile_id, stop, kind):
+    job = client.request('POST', 'tests', {'profiles': [profile_id], 'kind': kind})
     path = f'tests/{job["id"]}'
     deadline = time.monotonic() + 60
     while job['state'] == 'running':
         if stop.is_set() or time.monotonic() > deadline:
             client.request('DELETE', path)
-            raise ThroneError('Проверка остановлена или превышено время ожидания.')
+            raise ThroneError('Проверка остановлена.' if stop.is_set() else 'Истекло время проверки профиля.')
         stop.wait(.35)
         job = client.request('GET', path)
-    for result in job.get('results', []):
-        if job['state'] == 'done' and result['id'] == profile_id:
-            try:
-                return str(ipaddress.ip_address(result.get('ip_out', '')))
-            except ValueError:
-                pass
-    return ''
+    if job['state'] == 'done':
+        return next((r for r in job.get('results', []) if r['id'] == profile_id), {})
+    return {}
 
 
-def subscription_nodes(client, group_id):
+def check_exit(client, profile_id, stop):
+    stop = stop or threading.Event()
+    result = profile_test(client, profile_id, stop, 'ip')
+    try:
+        return str(ipaddress.ip_address(result.get('ip_out', '')))
+    except ValueError:
+        pass
+    if not result or stop.is_set():
+        return ''
+    # The IP service may be unavailable while Throne's configured URL is reachable.
+    result = profile_test(client, profile_id, stop, 'latency')
+    latency = result.get('latency_ms')
+    return f'Доступен · {latency} мс' if isinstance(latency, int) and latency > 0 else ''
+
+
+def group_catalog(client, group_id):
     groups = {g['id']: (g['name'] if g.get('subscription') else f"Локальные профили · {g['name']}") for g in client.request('GET', 'groups')['groups']
               if not g.get('archived')
               and (group_id is None or group_id == g['id'])}
-    return [(p, groups[p['group']]) for p in client.profiles() if p['group'] in groups]
+    return groups, [(p, groups[p['group']]) for p in client.profiles() if p['group'] in groups]
+
+
+def subscription_nodes(client, group_id):
+    return group_catalog(client, group_id)[1]
 
 
 def verify_group(client, group_id, address, options, include_credentials, stop, progress, node_ids=None):
@@ -144,7 +169,7 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
                 break
             name = node['name']
             prefix = f'{group_name} · {name} (#{node["id"]})'
-            if node['type'] not in ('vless', 'trojan', 'xrayvless'):
+            if node['type'] not in ('vless', 'trojan', 'xrayvless', 'http', 'socks', 'socks5'):
                 udp_node = node['type'] in ('hysteria', 'hysteria2', 'tuic', 'wireguard')
                 progress(prefix, 'Нужен UDP, HTTP CONNECT поддерживает TCP' if udp_node else 'Протокол не поддерживается', '')
                 continue
@@ -202,6 +227,7 @@ class ChainDialog(QDialog):
         self.restart = False
         self.fixed_hop = first_hop
         self.selection = None
+        self.pending_save = None
         self.rows = {}
         self.node_ids = {}
         self.setWindowTitle('Профили Throne' if direct else 'Добавить VPN в цепочку')
@@ -227,7 +253,7 @@ class ChainDialog(QDialog):
         layout.addLayout(filters)
         self.list = QListWidget()
         layout.addWidget(self.list)
-        self.note = QLabel('Рабочая цепочка должна вернуть внешний IP через выбранный прокси.')
+        self.note = QLabel('Загружаем профили из Throne…')
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         buttons = QHBoxLayout()
@@ -258,21 +284,22 @@ class ChainDialog(QDialog):
         self.search.textChanged.connect(self.filter_nodes)
         self.groups.currentIndexChanged.connect(self.filter_nodes)
         opts = window.routes.client_options()
-        def loaded(nodes):
+        def loaded(catalog):
+            groups, nodes = catalog
+            for group, label in groups.items():
+                self.groups.addItem(label, group)
             self.finish('Выберите профиль или проверьте всю группу.' if self.direct else 'Подготавливаем проверку…')
             for node, group_name in nodes:
                 name = f'{group_name} · {node["name"]} (#{node["id"]})'
                 self.node_ids[name] = (node['group'], node['id'])
                 self.show_row(name, 'Не проверен', '')
-                if self.groups.findData(node['group']) < 0:
-                    self.groups.addItem(group_name, node['group'])
             if self.group_id is None and self.groups.count() > 1:
                 self.groups.setCurrentIndex(1)
             self.filter_nodes()
             if not self.direct and not self.closing:
                 self.auto.start(100)
         self.groups.currentIndexChanged.connect(self.choose_group)
-        if window.run_task(lambda: subscription_nodes(Throne(*opts), group_id), loaded, self.finish):
+        if window.run_task(lambda: group_catalog(Throne(*opts), group_id), loaded, self.finish):
             self.busy = True
             self.update_buttons()
 
@@ -297,7 +324,7 @@ class ChainDialog(QDialog):
 
     def update_buttons(self, *_):
         row = self.list.currentRow()
-        self.add.setEnabled(not self.busy and row >= 0 and not self.list.item(row).isHidden() and bool(self.payloads[row]))
+        self.add.setEnabled((not self.busy or self.checking) and self.pending_save is None and row >= 0 and not self.list.item(row).isHidden() and bool(self.payloads[row]))
         self.single.setEnabled(not self.busy and row >= 0 and not self.list.item(row).isHidden())
         self.start.setEnabled(not self.busy and bool(self.visible_ids()))
         self.groups.setEnabled(not self.busy or self.checking)
@@ -320,10 +347,12 @@ class ChainDialog(QDialog):
 
     def finish(self, message):
         self.busy = False
-        self.update_buttons()
         self.checking = False
+        self.update_buttons()
         self.note.setText(message)
-        if self.restart and not self.closing:
+        if self.pending_save and not self.closing:
+            self.auto.start(50)
+        elif self.restart and not self.closing:
             self.restart = False
             self.auto.start(100)
         if self.closing:
@@ -344,7 +373,18 @@ class ChainDialog(QDialog):
             self.auto.start(100)
 
     def auto_check(self):
-        if self.closing or self.busy or not self.isVisible() or not self.visible_ids():
+        if self.closing or self.busy or not self.isVisible():
+            return
+        if self.pending_save:
+            if self.window.task_running():
+                self.auto.start(50)
+            else:
+                payload, row = self.pending_save
+                self.pending_save = None
+                self.save_payload(payload, row)
+            return
+        if not self.visible_ids():
+            self.note.setText('В этой группе нет подходящих профилей.')
             return
         if self.window.task_running():
             self.auto.start(100)
@@ -390,6 +430,15 @@ class ChainDialog(QDialog):
         if row < 0 or not self.payloads[row]:
             return
         payload = self.payloads[row]
+        if self.checking:
+            self.pending_save = (payload, row)
+            self.pause_checks()
+            self.note.setText('Завершаем проверку и добавляем выбранный профиль…')
+            self.update_buttons()
+            return
+        self.save_payload(payload, row)
+
+    def save_payload(self, payload, row):
         opts = self.window.routes.client_options()
 
         def run():
