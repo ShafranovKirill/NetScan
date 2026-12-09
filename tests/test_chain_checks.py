@@ -62,8 +62,8 @@ def test_unavailable_ip_service_falls_back_to_test_url_on_same_profile():
     assert client.kinds == ['ip', 'latency']
 
 
-@pytest.mark.parametrize('verified', [True, False])
-def test_ready_xray_uses_selected_http_and_removes_failed_import(monkeypatch, verified):
+@pytest.mark.parametrize('failed', [False, True])
+def test_ready_xray_saves_without_testing_and_check_cleans_up(monkeypatch, failed):
     import threading
     from netscan import chain_checks as checks
 
@@ -88,17 +88,24 @@ def test_ready_xray_uses_selected_http_and_removes_failed_import(monkeypatch, ve
             self.deleted.extend(body['profiles'])
 
         def run(self, *args, data):
-            outbound, hop = json.loads(data)[0]['outbounds']
+            config = json.loads(data)[0]
+            assert 'routing' not in config
+            outbound, hop = config['outbounds']
             assert outbound['streamSettings']['sockopt']['dialerProxy'] == hop['tag']
             assert hop['settings']['servers'][0]['users'][0]['user'] == 'demo'
             return {'imported': 1, 'profile_ids': [11]}
 
     api = API()
-    monkeypatch.setattr(checks, 'check_exit', lambda client, ident, stop: verified and ident == 11)
-    if verified:
-        assert checks.create_xray_profile(api, 8, 9, threading.Event()) == (11, 'VPN через 192.0.2.1:3128')
-        assert not api.deleted
+    assert checks.create_xray_profile(api, 8, 9, threading.Event()) == (11, 'VPN через 192.0.2.1:3128')
+    assert not api.deleted
+    def probe(*args):
+        if failed:
+            raise checks.ThroneError('Ошибка проверки')
+        return '192.0.2.2'
+    monkeypatch.setattr(checks, 'check_exit', probe)
+    if failed:
+        with pytest.raises(checks.ThroneError, match='Ошибка проверки'):
+            checks.check_xray_node(api, 8, 9, threading.Event())
     else:
-        with pytest.raises(checks.ThroneError):
-            checks.create_xray_profile(api, 8, 9, threading.Event())
-        assert api.deleted == [11]
+        assert checks.check_xray_node(api, 8, 9, threading.Event()) == '192.0.2.2'
+    assert api.deleted == [11]

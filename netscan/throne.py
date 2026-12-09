@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 import os
 from pathlib import Path
 import re
@@ -153,8 +152,19 @@ class Throne:
             self.owned.remember(path, reply['group' if path == 'groups' else 'route'])
         return reply
 
-    def snapshot(self):
-        return self.request('GET', 'status'), self.request('GET', 'routes')['routes']
+    def snapshot(self, *, route_details=False):
+        status = self.request('GET', 'status')
+        routes = self.request('GET', 'routes')['routes']
+        if route_details:
+            route = next((r for r in routes if r['active'] and r['name'] == ROUTE), None)
+            if route:
+                detail = self.request('GET', f'routes/{route["id"]}')
+                route['academic_targets'] = sorted({
+                    target for rule in detail.get('rules', [])
+                    if rule.get('name', '').startswith('NetScan: источник ') and not rule.get('disabled')
+                    and isinstance(target := rule.get('attributes', {}).get('outbound'), int)
+                })
+        return status, routes
 
     def profiles(self):
         return self.request('GET', 'profiles')['profiles']
@@ -222,7 +232,10 @@ class Throne:
         if managed:
             if not self.owned.matches('routes', managed):
                 raise ThroneError('Маршрут NetScan изменён или создан ранее. Переименуйте его в Throne, чтобы сохранить и создать новый.')
-            route = self.request('PUT', f'routes/{managed["id"]}', body)['route']
+            managed_path = f'routes/{managed["id"]}'
+            old = self.request('GET', managed_path)
+            previous_body = {key: old[key] for key in (*BASE_FIELDS, 'rules', 'name') if key in old}
+            route = self.request('PUT', managed_path, body)['route']
             self.owned.remember('routes', route)
         else:
             route = self.request('POST', 'routes', body)['route']
@@ -230,32 +243,16 @@ class Throne:
         if active['id'] != route['id']:
             self.request('PUT', 'routes/active', {'id': route['id']})
         elif status['state'] == 'running':
-            self.request('PUT', 'connection', {'profile': status['profile']['id'], 'restart': True})
+            try:
+                self.request('PUT', 'connection', {'profile': status['profile']['id'], 'restart': True})
+            except ThroneError:
+                restored = self.request('PUT', managed_path, previous_body)['route']
+                self.owned.remember('routes', restored)
+                self.request('PUT', 'connection', {'profile': status['profile']['id'], 'restart': True})
+                raise
         if source_address is not None:
             self.owned.settings.setValue('route_source', source_address)
-        return self.snapshot()
-
-    def rebind_route(self, route, binding, get_source_id, profile_id):
-        if not self.owned.matches('routes', route):
-            raise ThroneError('Профиль маршрутизации изменён в Throne. Проверьте правила в разделе «Маршруты».')
-        path = f'routes/{route["id"]}'
-        detail = self.request('GET', path)
-        previous = {key: detail[key] for key in (*BASE_FIELDS, 'rules', 'name') if key in detail}
-        body = deepcopy(previous)
-        affected = [rule for rule in body['rules'] if rule.get('name', '').startswith('NetScan: источник ')]
-        if affected:
-            ident = get_source_id()
-            for rule in affected:
-                rule['attributes']['outbound'] = ident
-            updated = self.request('PUT', path, body)['route']
-            try:
-                self.request('PUT', 'connection', {'profile': profile_id, 'restart': True})
-                self.owned.remember('routes', updated)
-            except ThroneError:
-                restored = self.request('PUT', path, previous)['route']
-                self.owned.remember('routes', restored)
-                raise
-        self.owned.settings.setValue('route_source', binding)
+        return self.snapshot(route_details=True)
 
     def deactivate(self, previous_id):
         _, routes = self.snapshot()

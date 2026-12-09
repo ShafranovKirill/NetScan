@@ -323,8 +323,8 @@ class Window(QMainWindow):
         home_header.addWidget(self.connection_panel.mode)
         home.addWidget(self.connection_panel, 1)
         self.ru_switch = RouteSwitch()
-        self.ru_switch.setOnText('РУ-сервисы без VPN')
-        self.ru_switch.setOffText('РУ-сервисы без VPN')
+        self.ru_switch.setOnText('Общий маршрут Throne')
+        self.ru_switch.setOffText('Общий маршрут Throne')
         self.ru_switch.setObjectName('routeSwitch')
         self.ru_switch.checkedChanged.connect(self.toggle_home_routes)
         self.connection_panel.options_row.addWidget(self.ru_switch)
@@ -371,19 +371,11 @@ class Window(QMainWindow):
             QTimer.singleShot(0, self.throne_page.startup)
 
     def toggle_home_routes(self, checked):
-        self.ru_switch.setChecked(self.routes.applied_basic())
+        self.ru_switch.setChecked(self.routes.enabled)
         if self.task_running():
             self.state.setText('Дождитесь завершения текущей операции.')
             return
-        self.routes.basic.setChecked(checked)
-        if checked and not self.routes.selected_services:
-            self.routes.select_default_services()
-        try:
-            policy = self.routes.policy()
-        except ValueError as exc:
-            self.state.setText(str(exc))
-            return
-        if policy:
+        if checked:
             self.routes.activate()
         else:
             self.routes.deactivate()
@@ -488,7 +480,6 @@ class Window(QMainWindow):
             self.state.setText(str(exc))
             return
         apply_policy = self.routes.policy_applier(policy) if policy else None
-        basic = self.routes.basic.isChecked()
         credentials = (self.username.text(), self.password.text()) if self.include_credentials.isChecked() else ('', '')
         options = self.routes.client_options()
         previous = self.settings.value('throne/previous', -1, type=int)
@@ -511,8 +502,6 @@ class Window(QMainWindow):
             note, snapshot = value
             self.state.setText(note)
             if snapshot:
-                if policy:
-                    self.settings.setValue('throne/applied_basic', basic)
                 self.routes.snapshot_received(snapshot)
 
         if self.run_task(run, done, self.state.setText):

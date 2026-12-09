@@ -1,263 +1,244 @@
-"""Choose how to build a two-hop VPN profile in Throne."""
+"""Choose an Xray VPN server from any Throne subscription or local group."""
 import threading
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 from qfluentwidgets import PrimaryPushButton, PushButton
 
-from netscan.appearance import ChoiceBox
-from netscan.chain_checks import check_exit
+from netscan.chain_checks import XRAY_NODE_TYPES
 from netscan.throne import Throne, ThroneError
 
 
-def check_cancelled(stop):
-    if stop.is_set():
-        raise ThroneError('Операция отменена.')
+class VpnPicker(QDialog):
+    tested = Signal(int, str, bool)
 
-
-def configure_chain(client, base, expected, source, node, stop):
-    check_cancelled(stop)
-    path = f'profiles/{base}/config'
-    current = client.request('GET', path)
-    if current.get('type') != 'chain' or not current.get('editable') or current['outbound'] != expected:
-        raise ThroneError('Базовая цепочка изменилась в Throne. Откройте выбор заново.')
-    desired = dict(expected, list=[source, node])
-    changed = desired != expected
-    restarted = False
-    try:
-        check_cancelled(stop)
-        if changed:
-            client.request('PUT', path, {'outbound': desired})
-        verified = check_exit(client, base, stop)
-        check_cancelled(stop)
-        if not verified:
-            raise ThroneError('Цепочка не подтвердила доступ в интернет.')
-        if client.request('GET', path)['outbound'] != desired:
-            raise ThroneError('Цепочка изменилась во время проверки.')
-        status = client.request('GET', 'status')
-        check_cancelled(stop)
-        if changed and (status.get('profile') or {}).get('id') == base:
-            restarted = True
-            client.request('PUT', 'connection', {'profile': base, 'restart': True})
-        check_cancelled(stop)
-    except Exception:
-        if changed and client.request('GET', path)['outbound'] == desired:
-            client.request('PUT', path, {'outbound': expected})
-            if restarted:
-                client.request('PUT', 'connection', {'profile': base, 'restart': True})
-        raise
-    return base, desired.get('name') or f'Chain Proxy #{base}'
-
-
-class NativeChainPicker(QDialog):
     def __init__(self, window, source, parent):
         super().__init__(parent)
         self.window, self.source = window, source
         self.selection = None
-        self.busy = False
+        self.profiles = []
+        self.rows = {}
+        self.results = {}
+        self.pending = None
+        self.busy = 'load'
+        self.closing = False
         self.stop = threading.Event()
-        self.base = None
-        self.stage = 'mode'
         self.setWindowTitle('Добавить VPN')
-        self.resize(800, 525)
+        self.resize(820, 530)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
-        self.title = QLabel('Как подключить VPN?')
-        self.title.setObjectName('stepHeading')
-        layout.addWidget(self.title)
-        self.native = PushButton('Использовать базовую цепочку Throne')
-        self.xray = PushButton('Собрать готовый профиль Xray')
-        for button, mode in ((self.native, 'chain'), (self.xray, 'xray')):
-            button.setMinimumHeight(52)
-            button.clicked.connect(lambda _, m=mode: self.load(m))
-            layout.addWidget(button)
-        self.groups = ChoiceBox()
-        self.groups.currentIndexChanged.connect(self.render)
-        layout.addWidget(self.groups)
+        layout.setSpacing(12)
+        title = QLabel('Выберите сервер VPN')
+        title.setObjectName('stepHeading')
+        layout.addWidget(title)
+        self.tabs = QTabBar()
+        self.tabs.setExpanding(False)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setAccessibleName('Подписки и группы Throne')
+        self.tabs.currentChanged.connect(self.render)
+        layout.addWidget(self.tabs)
         self.list = QTreeWidget()
         self.list.setRootIsDecorated(False)
-        self.list.setHeaderLabels(['Профиль', 'Тип', 'Группа'])
-        self.list.setColumnWidth(0, 350)
+        self.list.setHeaderLabels(['Сервер', 'Тип профиля', 'Доступность'])
+        self.list.setColumnWidth(0, 360)
+        self.list.setColumnWidth(1, 150)
         self.list.currentItemChanged.connect(self.update_buttons)
+        self.list.itemDoubleClicked.connect(lambda *_: self.choose())
         layout.addWidget(self.list, 1)
-        self.note = QLabel(f'Первый сервер · {source}')
+        self.note = QLabel('Загружаем подписки и группы Throne…')
         self.note.setWordWrap(True)
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
         actions = QHBoxLayout()
-        self.back = PushButton('Назад')
-        self.back.clicked.connect(self.previous)
-        actions.addWidget(self.back)
+        self.check = PushButton('Проверить группу')
+        self.check.clicked.connect(self.check_group)
+        actions.addWidget(self.check)
         actions.addStretch()
-        close = PushButton('Закрыть')
+        close = PushButton('Отмена')
         close.clicked.connect(self.reject)
         actions.addWidget(close)
-        self.select = PrimaryPushButton('Дальше')
-        self.select.clicked.connect(self.advance)
+        self.select = PrimaryPushButton('Выбрать сервер')
+        self.select.clicked.connect(self.choose)
         actions.addWidget(self.select)
         layout.addLayout(actions)
-        self.show_stage('mode')
+        self.tested.connect(self.show_result)
+        self.update_buttons()
+        QTimer.singleShot(0, self.load)
 
-    def show_stage(self, stage):
-        self.stage = stage
-        self.native.setVisible(stage == 'mode')
-        self.xray.setVisible(stage == 'mode')
-        self.groups.setVisible(stage == 'node')
-        for widget in (self.list, self.back, self.select):
-            widget.setVisible(stage != 'mode')
-        self.title.setText({'mode': 'Как подключить VPN?', 'base': 'Выберите базовую цепочку',
-                            'node': 'Выберите VPN из подписки или группы'}[stage])
-        self.select.setText('Дальше' if stage == 'base' else 'Проверить и сохранить')
+    def load(self):
+        api = self.window.routes.client_options()
+
+        def run():
+            client = Throne(*api)
+            groups = [g for g in client.request('GET', 'groups')['groups'] if not g.get('archived')]
+            groups.sort(key=lambda g: not g.get('subscription'))
+            return client.owned.settings.group(), groups, client.profiles()
+
+        def loaded(reply):
+            self.instance, groups, self.profiles = reply
+            self.tabs.blockSignals(True)
+            for group in groups:
+                index = self.tabs.addTab(group['name'])
+                self.tabs.setTabData(index, group['id'])
+                self.tabs.setTabToolTip(index, group['name'])
+            self.tabs.blockSignals(False)
+            self.render()
+        self.task(run, loaded)
+
+    def task(self, work, done):
+        def finish(value=None, error=None):
+            self.busy = ''
+            if self.closing:
+                super(VpnPicker, self).reject()
+            elif self.pending is not None:
+                self.save_pending()
+            elif error:
+                self.note.setText(error)
+            else:
+                done(value)
+            self.update_buttons()
+
+        if not self.window.run_task(work, finish, lambda msg: finish(error=msg)):
+            finish(error='Дождитесь завершения операции в NetScan и откройте выбор заново.')
+
+    def render(self, *_):
+        if self.busy == 'test':
+            self.stop.set()
+        self.rows.clear()
+        self.list.clear()
+        group = self.tabs.tabData(self.tabs.currentIndex())
+        for profile in self.profiles:
+            if profile['group'] != group:
+                continue
+            kind = profile['type']
+            usable = kind in XRAY_NODE_TYPES and not (kind == 'http' and profile.get('address') == self.source)
+            item = QTreeWidgetItem([profile['name'], kind, 'Не проверен' if usable else 'Недоступен для выбора'])
+            item.setData(0, Qt.ItemDataRole.UserRole, profile['id'])
+            self.list.addTopLevelItem(item)
+            item.setDisabled(not usable)
+            if usable:
+                self.rows[profile['id']] = item
+                if profile['id'] in self.results:
+                    self.show_result(profile['id'], *self.results[profile['id']])
+        if self.rows:
+            self.list.setCurrentItem(next(iter(self.rows.values())))
+        self.note.setText(f'Источник · {self.source}' if self.rows else 'В группе нет подходящих серверов для Xray.')
         self.update_buttons()
 
     def update_buttons(self, *_):
-        self.select.setEnabled(not self.busy and self.list.currentItem() is not None)
-        for widget in (self.native, self.xray, self.groups, self.list, self.back):
-            widget.setEnabled(not self.busy)
-
-    def task(self, work, done):
-        self.stop.clear()
-        self.busy = True
-        self.update_buttons()
-
-        def received(value):
-            self.busy = False
-            self.update_buttons()
-            if self.stop.is_set():
-                super(NativeChainPicker, self).reject()
-            else:
-                done(value)
-
-        def failed(message):
-            self.busy = False
-            self.update_buttons()
-            if self.stop.is_set():
-                super(NativeChainPicker, self).reject()
-            else:
-                self.note.setText(message)
-
-        if not self.window.run_task(work, received, failed):
-            failed('Дождитесь завершения текущей операции.')
-
-    def load(self, mode):
-        self.mode = mode
-        api = self.window.routes.client_options()
-        self.note.setText('Загружаем профили Throne…')
-
-        def work():
-            client = Throne(*api)
-            groups = {g['id']: g['name'] for g in client.request('GET', 'groups')['groups'] if not g.get('archived')}
-            profiles = [p for p in client.profiles() if p['group'] in groups]
-            bases = {}
-            if mode == 'chain':
-                for p in profiles:
-                    check_cancelled(self.stop)
-                    if p['type'] == 'chain':
-                        config = client.request('GET', f'profiles/{p["id"]}/config')
-                        if config.get('editable'):
-                            bases[p['id']] = config['outbound']
-            return client.owned.settings.group(), groups, profiles, bases
-
-        def loaded(reply):
-            self.instance, self.group_names, self.profiles, self.bases = reply
-            self.pref = f'{self.instance}/vpn_base'
-            self.groups.blockSignals(True)
-            self.groups.clear()
-            self.groups.addItem('Все подписки и группы', -1)
-            for ident, name in self.group_names.items():
-                self.groups.addItem(name, ident)
-            self.groups.blockSignals(False)
-            remembered = self.window.settings.value(self.pref, -1, type=int)
-            self.base = remembered if remembered in self.bases else None
-            self.show_stage('base' if mode == 'chain' and self.base is None else 'node')
-            self.render()
-        self.task(work, loaded)
-
-    def render(self, *_):
-        if self.stage == 'mode':
-            return
-        from netscan.chain_checks import XRAY_NODE_TYPES
-        self.list.clear()
-        group = self.groups.currentData()
-        saved = self.window.settings.value(self.pref, -1, type=int)
-        for p in self.profiles:
-            kind = p['type']
-            if self.stage == 'base':
-                if p['id'] not in self.bases:
-                    continue
-            elif (group not in (-1, p['group']) or kind in ('chain', 'selector', 'auto_selector')
-                  or (kind == 'http' and p.get('address') == self.source)
-                  or (self.mode == 'xray' and kind not in XRAY_NODE_TYPES)):
-                continue
-            row = QTreeWidgetItem([p['name'], 'Chain Proxy' if kind == 'chain' else kind, self.group_names[p['group']]])
-            row.setData(0, Qt.ItemDataRole.UserRole, p['id'])
-            self.list.addTopLevelItem(row)
-            if self.stage == 'base' and p['id'] == saved:
-                self.list.setCurrentItem(row)
-        count = self.list.topLevelItemCount()
-        if self.stage == 'base':
-            self.note.setText('Выбранная цепочка станет базовой. При сохранении её звенья заменятся на источник и выбранный VPN.'
-                              if count else 'В Throne нет доступной для изменения цепочки. Можно собрать готовый профиль Xray.')
-        else:
-            base = self.bases[self.base].get('name') if self.mode == 'chain' else None
-            hint = f'Базовая цепочка · {base}   |   Источник · {self.source}' if base else f'Источник · {self.source}'
-            if self.mode == 'chain':
-                hint += '\nЕсли базовая цепочка сейчас подключена, сохранение новых звеньев перезапустит соединение.'
-            self.note.setText(hint if count else f'{hint}\nВ этой группе нет подходящих профилей.')
-
-    def previous(self):
-        if self.stage == 'node' and self.mode == 'chain':
-            self.show_stage('base')
-            self.render()
-        else:
-            self.show_stage('mode')
-            self.note.setText(f'Первый сервер · {self.source}')
-
-    def advance(self):
+        ready = self.busy in ('', 'test') and self.pending is None and not self.closing
         row = self.list.currentItem()
-        if not row or self.busy:
-            return
-        ident = row.data(0, Qt.ItemDataRole.UserRole)
-        if self.stage == 'base':
-            self.base = ident
-            self.show_stage('node')
-            self.render()
-            return
-        from netscan.chain_checks import create_xray_profile
+        self.select.setEnabled(ready and row is not None and not row.isDisabled())
+        self.tabs.setEnabled(ready)
+        self.list.setEnabled(ready)
+        self.check.setEnabled(ready and bool(self.rows))
+        self.check.setText('Остановить проверку' if self.busy == 'test' else 'Проверить группу')
+
+    def source_client(self):
         from netscan.connection_ui import http_profile
         api = self.window.routes.client_options()
-        probe = self.window.options()
+        options = self.window.options()
         credentials = self.window.include_credentials.isChecked()
-        self.note.setText('Проверяем выбранные серверы…')
+        instance, source = self.instance, self.source
 
-        def work():
+        def resolve():
             client = Throne(*api)
-            if client.owned.settings.group() != self.instance:
-                raise ThroneError('Подключение к Throne изменилось. Откройте выбор заново.')
-            check_cancelled(self.stop)
-            hop = http_profile(client, self.source, probe, credentials, verify=False,
-                               native_id=self.base if self.mode == 'chain' else None)
-            if self.mode == 'chain':
-                return configure_chain(client, self.base, self.bases[self.base], hop, ident, self.stop)
-            return create_xray_profile(client, hop, ident, self.stop)
+            if client.owned.settings.group() != instance:
+                raise ThroneError('Подключение к Throne изменилось. Откройте список заново.')
+            hop = http_profile(client, source, options, credentials, verify=False)
+            return client, hop
+        return resolve
+
+    def show_result(self, ident, detail, success):
+        self.results[ident] = detail, success
+        row = self.rows.get(ident)
+        if row is not None:
+            row.setText(2, 'Доступен' if success else 'Ошибка')
+            row.setToolTip(2, detail)
+            row.setForeground(2, QColor('#65d39b' if success else '#ff8787'))
+
+    def check_group(self):
+        if self.busy == 'test':
+            self.stop.set()
+            return
+        from netscan.chain_checks import check_xray_node
+        self.stop = threading.Event()
+        stop = self.stop
+        ids = list(self.rows)
+        resolve = self.source_client()
+        self.busy = 'test'
+        self.update_buttons()
+        self.note.setText('Проверяем серверы по очереди. Сервер можно выбрать в любой момент.')
+
+        def run():
+            if stop.is_set():
+                return
+            client, hop = resolve()
+            for ident in ids:
+                if stop.is_set():
+                    break
+                try:
+                    detail = check_xray_node(client, hop, ident, stop)
+                    success = bool(detail)
+                except ThroneError as exc:
+                    detail, success = str(exc), False
+                if not stop.is_set():
+                    self.tested.emit(ident, detail or 'Выход в интернет не подтверждён', success)
+
+        self.task(run, lambda _: self.note.setText('Проверка остановлена.' if stop.is_set() else 'Проверка группы завершена.'))
+
+    def choose(self):
+        row = self.list.currentItem()
+        if not self.select.isEnabled() or row is None:
+            return
+        self.pending = row.data(0, Qt.ItemDataRole.UserRole)
+        self.update_buttons()
+        self.note.setText('Создаём профиль Xray…')
+        if self.busy == 'test':
+            self.stop.set()
+        else:
+            self.save_pending()
+
+    def save_pending(self):
+        if self.closing or self.pending is None:
+            return
+        # run_task delivers its result before Qt releases the previous worker.
+        if self.window.task_running():
+            QTimer.singleShot(25, self.save_pending)
+            return
+        from netscan.chain_checks import create_xray_profile
+        ident, self.pending = self.pending, None
+        resolve = self.source_client()
+        self.busy = 'save'
+        self.update_buttons()
+
+        def run():
+            client, hop = resolve()
+            return create_xray_profile(client, hop, ident, threading.Event())
 
         def saved(value):
-            if self.mode == 'chain':
-                self.window.settings.setValue(self.pref, self.base)
             self.window.settings.setValue('connection/vpn_instance', self.instance)
-            self.selection = (*value, self.mode)
+            self.selection = (*value, 'xray')
             self.accept()
-        self.task(work, saved)
+        self.task(run, saved)
 
     def reject(self):
-        if self.busy:
-            self.stop.set()
-            self.note.setText('Завершаем операцию…')
+        if self.busy == 'save':
+            self.note.setText('Сохраняем профиль в Throne…')
             return
-        super().reject()
+        self.closing = True
+        self.pending = None
+        self.stop.set()
+        if self.busy:
+            self.note.setText('Завершаем операцию…')
+            self.update_buttons()
+        else:
+            super().reject()
 
 
 def choose_native_chain(window, source, parent):
-    dialog = NativeChainPicker(window, source, parent)
+    dialog = VpnPicker(window, source, parent)
     dialog.exec()
     dialog.deleteLater()
     return dialog.selection

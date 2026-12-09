@@ -330,3 +330,16 @@ def test_source_accepts_manual_address_immediately(window):
     dialog.confirm()
     assert dialog.result() == dialog.DialogCode.Accepted
     assert dialog.address == '192.0.2.1:8111'
+
+
+def test_global_route_displays_actual_fixed_exit_and_group_override(window):
+    from netscan.throne import ROUTE
+    managed = dict(id=14, name=ROUTE, active=True, academic_targets=[44])
+    current = {'route': managed}
+    profiles = [dict(id=44, name='HTTP-выход', address='192.0.2.3:3128', type='http', group=1)]
+    window.routes.snapshot_received(((current, [managed]), profiles))
+    assert '192.0.2.3:3128' in window.routes.status.text()
+    assert window.routes.enabled
+    current['route'] = dict(id=9, name='Маршрут подписки')
+    window.routes.snapshot_received(((current, [managed]), profiles))
+    assert 'свой маршрут' in window.routes.status.text()

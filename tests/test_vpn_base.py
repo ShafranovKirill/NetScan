@@ -1,54 +1,101 @@
-import threading
+import os
+from types import SimpleNamespace
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QApplication, QWidget
 
-from netscan import native_picker as picker
-from netscan.throne import ThroneError
+from netscan import chain_checks, connection_ui, native_picker
 
-
-class LocalAPI:
-    def __init__(self):
-        self.body = {'type': 'chain', 'name': 'Моя цепочка', 'list': [1, 2]}
-        self.restarts = 0
-
-    def request(self, method, path, body=None):
-        if path == 'status':
-            return {'state': 'running', 'profile': {'id': 42}}
-        if path == 'connection':
-            self.restarts += 1
-            return {}
-        assert path == 'profiles/42/config'
-        if method == 'PUT':
-            self.body = body['outbound']
-        return {'type': 'chain', 'editable': True, 'outbound': self.body}
+APP = QApplication.instance() or QApplication([])
 
 
-def test_replaces_existing_hops_and_preserves_profile_name(monkeypatch):
-    client = LocalAPI()
-    monkeypatch.setattr(picker, 'check_exit', lambda *_: '127.0.0.1')
-    assert picker.configure_chain(client, 42, client.body, 3, 4, threading.Event()) == (42, 'Моя цепочка')
-    assert client.body['list'] == [3, 4] and client.restarts == 1
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    window = QWidget()
+    window.settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    window.routes = SimpleNamespace(client_options=lambda: ('127.0.0.1:9095', ''))
+    window.options = lambda: None
+    window.include_credentials = SimpleNamespace(isChecked=lambda: False)
+    tasks = []
+
+    def queue(work, ok, fail):
+        tasks.append((work, ok))
+        return True
+
+    window.run_task = queue
+    window.task_running = lambda: False
+    client = SimpleNamespace(
+        owned=SimpleNamespace(settings=SimpleNamespace(group=lambda: 'fixture')),
+        request=lambda *_: {'groups': [
+            dict(id=1, name='Локальные', subscription=False),
+            dict(id=2, name='Подписка', subscription=True)]},
+        profiles=lambda: [dict(id=11, group=1, name='Локальный', type='http'),
+                          dict(id=21, group=2, name='Первый', type='vless'),
+                          dict(id=22, group=2, name='Второй', type='trojan')])
+    monkeypatch.setattr(native_picker, 'Throne', lambda *_: client)
+    monkeypatch.setattr(connection_ui, 'http_profile', lambda *args, **kw: 8)
+    calls = []
+
+    def save(client, hop, node, stop):
+        calls.append((hop, node))
+        return 42, 'Готовый профиль'
+
+    monkeypatch.setattr(chain_checks, 'create_xray_profile', save)
+    dialog = native_picker.VpnPicker(window, '10.0.0.1:3128', window)
+    dialog.show()
+    APP.processEvents()
+
+    def run_next():
+        work, done = tasks.pop(0)
+        done(work())
+
+    run_next()
+    yield dialog, calls, run_next
+    dialog.close()
+    window.close()
 
 
-def test_failed_check_restores_base(monkeypatch):
-    client = LocalAPI()
-    monkeypatch.setattr(picker, 'check_exit', lambda *_: '')
-    with pytest.raises(ThroneError):
-        picker.configure_chain(client, 42, client.body, 3, 4, threading.Event())
-    assert client.body['list'] == [1, 2] and not client.restarts
+def test_immediate_selection_from_another_group_without_check(setup):
+    dialog, calls, run_next = setup
+    assert dialog.tabs.tabText(0) == 'Подписка'
+    assert dialog.list.topLevelItem(0).text(1) == 'vless'
+    dialog.tabs.setCurrentIndex(1)
+    dialog.select.click()
+    run_next()
+    assert dialog.selection == (42, 'Готовый профиль', 'xray')
+    assert calls == [(8, 11)]
 
 
-def test_detects_external_edit():
-    client = LocalAPI()
-    with pytest.raises(ThroneError):
-        picker.configure_chain(client, 42, {}, 3, 4, threading.Event())
-    assert client.body['list'] == [1, 2]
+def test_choose_while_group_check_is_active(setup, monkeypatch):
+    dialog, calls, run_next = setup
+    checked = []
+    monkeypatch.setattr(chain_checks, 'check_xray_node', lambda *args: checked.append(args[2]), raising=False)
+    dialog.check.click()
+    dialog.list.setCurrentItem(dialog.list.topLevelItem(1))
+    assert dialog.select.isEnabled()
+    dialog.select.click()
+    run_next()  # cancelled group check
+    assert not checked
+    run_next()  # queued save
+    assert calls == [(8, 22)]
+    assert dialog.result() == dialog.DialogCode.Accepted
 
 
-def test_cancel_after_successful_check_restores_base_without_restart(monkeypatch):
-    client = LocalAPI()
-    stop = threading.Event()
-    monkeypatch.setattr(picker, 'check_exit', lambda *_: stop.set() or '127.0.0.1')
-    with pytest.raises(ThroneError, match='отменена'):
-        picker.configure_chain(client, 42, client.body, 3, 4, stop)
-    assert client.body['list'] == [1, 2] and not client.restarts
+def test_optional_group_check_records_each_result(setup, monkeypatch):
+    dialog, _, run_next = setup
+    order = []
+    def check(client, hop, node, stop):
+        order.append(node)
+        return '45 мс' if node == 21 else ''
+    monkeypatch.setattr(chain_checks, 'check_xray_node', check, raising=False)
+    dialog.check.click()
+    run_next()
+    assert order == [21, 22]
+    assert dialog.rows[21].text(2) == 'Доступен'
+    assert dialog.rows[22].text(2) == 'Ошибка'
+    assert dialog.rows[21].foreground(2).color() != dialog.rows[22].foreground(2).color()
+    dialog.tabs.setCurrentIndex(1)
+    dialog.tabs.setCurrentIndex(0)
+    assert dialog.rows[21].toolTip(2) == '45 мс'

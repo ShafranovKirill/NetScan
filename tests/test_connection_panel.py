@@ -128,31 +128,39 @@ def test_global_split_route_keeps_dns_and_user_overrides():
     assert len({rule['name'] for rule in rules[1:]}) == 3
 
 
-def test_rebind_rolls_back_rule_if_restart_fails():
+def test_editing_global_route_restores_previous_rules_if_restart_fails():
     import pytest
     from types import SimpleNamespace
-    from netscan.throne import Throne, ThroneError
+    from netscan.throne import ROUTE, Throne, ThroneError
 
-    original = {'name': 'NetScan', 'rules': [
-        {'name': 'NetScan: источник 1', 'attributes': {'outbound': 6}},
-        {'name': 'NetScan: 2', 'attributes': {'outbound': 7}}]}
-    writes = []
+    original = {'name': ROUTE, 'default_outbound': -1, 'rules': [
+        {'name': 'NetScan: источник 1', 'attributes': {'outbound': 6}}]}
+    active = {'id': 42, 'name': ROUTE, 'active': True, 'kind': 'rules'}
+    writes, starts = [], []
 
     class API:
         owned = SimpleNamespace(matches=lambda *_: True, remember=lambda *_: None)
 
+        def snapshot(self):
+            return {'state': 'running', 'profile': {'id': 8}, 'route': active}, [
+                active, dict(id=3, name='Default', kind='rules', active=False)]
+
         def request(self, method, path, body=None):
             if path == 'connection':
-                raise ThroneError('restart failed')
+                starts.append(body)
+                if len(starts) == 1:
+                    raise ThroneError('restart failed')
+                return {}
             if method == 'GET':
-                return original
+                return original if path == 'routes/42' else {'rules': []}
             writes.append(body)
-            return {'route': {'id': 42}}
+            return {'route': active}
 
     with pytest.raises(ThroneError, match='restart failed'):
-        Throne.rebind_route(API(), {'id': 42}, 'new', lambda: 10, 8)
-    assert [r['attributes']['outbound'] for r in writes[0]['rules']] == [10, 7]
+        Throne.activate(API(), {'example.ru': None}, 3, lambda _: None, source_id=10)
+    assert writes[0]['rules'][0]['attributes']['outbound'] == 10
     assert writes[-1] == original
+    assert starts == [{'profile': 8, 'restart': True}] * 2
 
 
 def test_history_recovers_previous_version_and_preserves_last_connection(tmp_path):

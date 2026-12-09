@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
 
 from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox as QSpinBox
 from netscan.appearance import ChoiceBox as QComboBox
+from netscan.source_ui import CLASSIC
 from netscan import mobile_lists
 from netscan.preferences import load_throne_key, save_throne_key
 from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, ThroneError, normalize_domain
@@ -127,6 +128,13 @@ class RoutesPage(QWidget):
         extra_layout.addWidget(self.rules)
         self.render_rules()
 
+        destination = QFormLayout()
+        self.route_source = QComboBox()
+        self.route_source.addItem('HTTP-источник с главной', 'selected')
+        self.route_source.addItem(f'Классический · {CLASSIC}', 'classic')
+        self.route_source.setCurrentIndex(int(self.settings.value('throne/route_source_mode') == 'classic'))
+        destination.addRow('Белый список через', self.route_source)
+        layout.addLayout(destination)
         actions = QHBoxLayout()
         extra_layout.addWidget(window.button('Удалить правило', self.remove_rule))
         layout.addStretch()
@@ -134,7 +142,7 @@ class RoutesPage(QWidget):
         self.disable = window.button('Выключить', self.deactivate)
         self.disable.setEnabled(False)
         actions.addWidget(self.disable)
-        self.apply = window.button('Применить и включить', self.activate)
+        self.apply = window.button('Применить ко всему Throne', self.activate)
         self.apply.setObjectName('primary')
         actions.addWidget(self.apply)
         layout.addLayout(actions)
@@ -146,6 +154,7 @@ class RoutesPage(QWidget):
 
     def save(self):
         self.settings.setValue('throne/address', f'127.0.0.1:{self.api_port.value()}')
+        self.settings.setValue('throne/route_source_mode', self.route_source.currentData())
         self.settings.setValue('throne/basic', self.basic.isChecked())
         self.settings.setValue('throne/services', self.selected_services)
         self.settings.setValue('throne/mobile', self.mobile.isChecked())
@@ -229,7 +238,7 @@ class RoutesPage(QWidget):
     def update_mobile(self):
         def done(data):
             self.show_mobile(data)
-            self.status.setText('Список обновлён. Для включения новых правил нажмите «Применить и включить».')
+            self.status.setText('Список обновлён. Для включения новых правил нажмите «Применить ко всему Throne».')
         if self.window.run_task(mobile_lists.update, done,
                                 lambda _: self.status.setText('Обновление не удалось. Доступна последняя сохранённая копия.')):
             self.status.setText('Загружаем белый список…')
@@ -272,9 +281,6 @@ class RoutesPage(QWidget):
         self.selected_services = list(SERVICE_DOMAINS)
         self.show_services()
 
-    def applied_basic(self):
-        return self.enabled and self.settings.value('throne/applied_basic', True, type=bool)
-
     def policy(self):
         domains = [domain for service in self.selected_services
                    for domain in SERVICE_DOMAINS.get(service, ())] if self.basic.isChecked() else []
@@ -291,8 +297,8 @@ class RoutesPage(QWidget):
 
     def policy_applier(self, policy):
         from netscan.connection_ui import http_profile
-        address = self.window.connection_panel.address
-        native_id = self.window.connection_panel.native_id
+        address = CLASSIC if self.route_source.currentData() == 'classic' else self.window.connection_panel.address
+        native_id = self.window.connection_panel.native_id if address == self.window.connection_panel.address else None
         options = self.window.options()
         credentials = self.window.include_credentials.isChecked()
 
@@ -301,7 +307,7 @@ class RoutesPage(QWidget):
             profiles = client.profiles()
             if set(policy.values()) - {None, -1, -2} - {p['id'] for p in profiles}:
                 raise ThroneError('Один из назначенных профилей удалён из Throne. Замените его в правилах.')
-            return client.activate(policy, previous, remember, source_id=source, source_address=f'{address}/{native_id}')
+            return client.activate(policy, previous, remember, source_id=source, source_address=address)
 
         return apply
 
@@ -313,19 +319,29 @@ class RoutesPage(QWidget):
         if page:
             page.connection_changed(True, self.api_state.text())
         self.set_outbounds(profiles)
+        self.route_source.setItemText(0, f'Источник с главной · {self.window.connection_panel.address}')
         current = status.get('route') or {}
-        self.enabled = any(route['active'] and route['name'] == ROUTE for route in routes)
+        managed = next((r for r in routes if r['active'] and r['name'] == ROUTE), None)
+        self.enabled = managed is not None
         self.disable.setEnabled(self.enabled)
-        self.window.ru_switch.setChecked(self.applied_basic())
-        state = 'NetScan включён' if self.enabled and current.get('name') == ROUTE else 'Маршруты NetScan выключены'
-        self.status.setText(f'Throne {status.get("version", "")} • {state} • {current.get("name", "Маршрут не выбран")}')
+        self.window.ru_switch.setChecked(self.enabled)
+        if not managed:
+            message = 'Общий маршрут выключен'
+        elif current.get('id') != managed['id']:
+            message = 'Общий маршрут включён. У текущей группы Throne свой маршрут.'
+        else:
+            addresses = {p['id']: p.get('address') or p['name'] for p in profiles}
+            targets = ', '.join(addresses.get(i, f'Профиль {i}') for i in managed.get('academic_targets', []))
+            message = f'Белый список → {targets}' if targets else 'Общий маршрут включён'
+            message += '  ·  Остальные сайты → активный профиль Throne'
+        self.status.setText(message)
 
     def failed(self, message):
         self.connected = False
         self.api_state.setText(message)
         self.status.setText(message)
         self.window.state.setText(message)
-        self.window.ru_switch.setChecked(self.applied_basic())
+        self.window.ru_switch.setChecked(self.enabled)
 
     def poll(self):
         if self.connected and self.isVisible():
@@ -338,7 +354,7 @@ class RoutesPage(QWidget):
 
         def run():
             client = Throne(*options)
-            return client.snapshot(), client.profiles()
+            return client.snapshot(route_details=True), client.profiles()
 
         def received(value):
             self.snapshot_received(value)
@@ -362,9 +378,11 @@ class RoutesPage(QWidget):
             policy = self.policy()
         except (RuntimeError, ValueError) as exc:
             self.status.setText(str(exc))
+            self.window.state.setText(str(exc))
             return
         if not policy:
-            self.status.setText('Выберите набор или добавьте домены.')
+            self.status.setText('В разделе «Маршруты» выберите набор или добавьте домены.')
+            self.window.state.setText(self.status.text())
             return
         options = self.client_options()
         previous = self.settings.value('throne/previous', -1, type=int)
@@ -374,10 +392,7 @@ class RoutesPage(QWidget):
             client = Throne(*options)
             return apply(client, previous, self.window.throne_previous.emit), client.profiles()
 
-        basic = self.basic.isChecked()
-
         def applied(value):
-            self.settings.setValue('throne/applied_basic', basic)
             self.snapshot_received(value)
             self.window.state.setText(self.status.text())
 

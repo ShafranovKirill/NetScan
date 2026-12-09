@@ -141,7 +141,10 @@ class HomeStatus(QWidget):
                     catalog = {p['id']: p for p in client.profiles()}
                     for hop in config.get('outbound', {}).get('list', []):
                         item = catalog.get(hop) or {}
-                        hops.append(item.get('name') or item.get('address') or f'Профиль {hop}')
+                        if not hops and item.get('type') == 'http' and item.get('address'):
+                            hops.append(item['address'])
+                        else:
+                            hops.append(item.get('name') or item.get('address') or f'Профиль {hop}')
                 message = current_path(status, hops)
                 proxy = live_proxy(status)
                 if proxy or status.get('state') == 'idle':

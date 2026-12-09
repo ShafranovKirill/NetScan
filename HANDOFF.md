@@ -104,3 +104,9 @@ Validated the desktop API can read the existing HTTP → Xray VLESS chain. Isola
 The VPN dialog can edit an explicitly selected native Chain Proxy in place or generate a separate verified Xray profile. The native base preference is scoped to the connected Throne API instance. Home remembers the last successful NetScan activation, shows live connection status and speed in the same card, and offers restoration of the pre-NetScan connection below. Existing saved native selections remain supported.
 
 Tested both paths on isolated Throne 1.4.1 with loopback HTTP hops and an independent destination. The native config readback confirmed the selected order, a failed replacement restored it, and the generated Xray profile carried an HTTP request through the running Throne listener. The user's live chain was not edited.
+
+## 2026-12-09 · Global-only allowlist and simple VPN picker (0.9.0)
+
+The VPN dialog shows subscriptions and local groups as tabs. Selecting a supported server creates a two-hop Xray profile immediately. Group tests are optional, sequential and interruptible. The Xray document contains only server settings and the dialer connection between hops. Allowlisted domains and IPs are managed exclusively by the global Throne route. Its academic HTTP target is pinned when applying rules; switching active profiles in Throne or connecting from NetScan preserves that target. The Routes page reports the applied destination and group-specific overrides.
+
+Isolated Throne 1.4.1 traffic checks sent matched and unmatched domains through an Xray profile, a separate HTTP profile and a native chain with a different entry. All six paths used the expected outbound. No live desktop route changes were needed.

@@ -102,6 +102,7 @@ def chain_document(vpn, first_hop, label):
     return json.dumps([{'remarks': label, 'outbounds': [vpn, academic]}], ensure_ascii=False)
 
 
+
 def import_payload(client, group, payload):
     reply = client.run('import', '--group', str(group), '-', data=payload)
     ids = reply.get('profile_ids', [])
@@ -141,7 +142,7 @@ def check_exit(client, profile_id, stop):
 
 
 def create_xray_profile(client, source_id, node_id, stop):
-    """Persist the imported profile only after its complete two-hop path passes."""
+    """Save a two-hop profile without running a connectivity probe."""
     if stop.is_set():
         raise ThroneError('Создание отменено.')
     profiles = {p['id']: p for p in client.profiles()}
@@ -170,20 +171,29 @@ def create_xray_profile(client, source_id, node_id, stop):
                   and not g.get('subscription') and not g.get('archived')), None)
     if group is None:
         group = client.request('POST', 'groups', {'name': group_name})['group']
+    if stop.is_set():
+        raise ThroneError('Создание отменено.')
     profile_id = import_payload(client, group['id'], payload)
-    try:
-        verified = check_exit(client, profile_id, stop)
-        if stop.is_set():
-            raise ThroneError('Создание отменено.')
-        if not verified:
-            raise ThroneError('Xray не подтвердил доступ в интернет через выбранный источник.')
-    except Exception:
-        active = client.request('GET', 'status').get('profile') or {}
-        if active.get('id') == profile_id:
-            raise ThroneError('Профиль выбран в Throne во время проверки. Отключите его перед удалением.') from None
-        client.request('DELETE', 'profiles', {'profiles': [profile_id]})
-        raise
+    if stop.is_set():
+        remove_test_profile(client, profile_id)
+        raise ThroneError('Создание отменено.')
     return profile_id, name
+
+
+def remove_test_profile(client, profile_id):
+    active = client.request('GET', 'status').get('profile') or {}
+    if active.get('id') == profile_id:
+        raise ThroneError('Профиль выбран в Throne во время проверки. Отключите его перед удалением.')
+    client.request('DELETE', 'profiles', {'profiles': [profile_id]})
+
+
+def check_xray_node(client, source_id, node_id, stop):
+    """Check a disposable copy of the complete two-hop VPN path."""
+    profile_id, _ = create_xray_profile(client, source_id, node_id, stop)
+    try:
+        return check_exit(client, profile_id, stop)
+    finally:
+        remove_test_profile(client, profile_id)
 
 
 def group_catalog(client, group_id):

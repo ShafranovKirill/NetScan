@@ -62,18 +62,21 @@ def http_profile(client, address, options, include_credentials, *, verify=True, 
                            if p['type'] == 'http' and p['address'] == address and p['group'] in local_groups), None)
     if profile_id is None:
         user = password = ''
-        try:
-            with httpx.Client(proxy=f'http://{address}', trust_env=False, timeout=options.request_timeout) as probe:
-                with probe.stream('HEAD', 'http://example.com/') as response:
-                    if response.status_code == 407:
-                        if not include_credentials or not options.username:
-                            raise ThroneError('Источник требует логин и пароль. Введите их в параметрах сканирования.')
-                        user, password = options.username, options.password
-        except httpx.ConnectError:
-            if verify:
+        if not verify:
+            if include_credentials and options.username:
+                user, password = options.username, options.password
+        else:
+            try:
+                with httpx.Client(proxy=f'http://{address}', trust_env=False, timeout=options.request_timeout) as probe:
+                    with probe.stream('HEAD', 'http://example.com/') as response:
+                        if response.status_code == 407:
+                            if not include_credentials or not options.username:
+                                raise ThroneError('Источник требует логин и пароль. Введите их в параметрах сканирования.')
+                            user, password = options.username, options.password
+            except httpx.ConnectError:
                 raise ThroneError(f'Нет соединения с источником {address}.') from None
-        except httpx.HTTPError:
-            pass
+            except httpx.HTTPError:
+                pass
         _, failed = client.import_addresses([address], user, password)
         profile_id = None if failed else find()
         if profile_id is None:
@@ -244,7 +247,7 @@ class ConnectionPanel(QFrame):
         self.vpn_label.setText(settings.value('connection/native_name', 'Без VPN') if self.chain_id is not None else 'Без VPN')
         self.vpn_hint.setText(('Готовый профиль Xray' if self.kind == 'xray' else 'Базовая цепочка Throne') if self.chain_id is not None
                               else 'По желанию. Можно подключиться только через источник.')
-        self.choose.setText('Сменить VPN' if self.chain_id is not None else 'Добавить VPN в цепочку')
+        self.choose.setText('Сменить VPN' if self.chain_id is not None else 'Добавить VPN')
         self.remove_vpn.setVisible(self.chain_id is not None)
         self.remove_vpn.setText('Выключить VPN' if self.active_id == self.chain_id else 'Включить VPN')
 
@@ -270,7 +273,7 @@ class ConnectionPanel(QFrame):
 
         def run():
             client = Throne(*options)
-            return (client.snapshot(), client.profiles()), client.owned.settings.group()
+            return (client.snapshot(route_details=True), client.profiles()), client.owned.settings.group()
 
         def ready(value):
             reply, instance = value
@@ -319,16 +322,7 @@ class ConnectionPanel(QFrame):
         credentials = self.window.include_credentials.isChecked()
         tun = self.mode.currentData()
         location, fmt = self.window.settings.fileName(), self.window.settings.format()
-        previous = self.window.settings.value('throne/previous', -1, type=int)
-        migrate = None
         selected_instance = self.window.settings.value('connection/vpn_instance', '')
-        if self.window.routes.enabled:
-            try:
-                policy = self.window.routes.policy()
-                if policy:
-                    migrate = self.window.routes.policy_applier(policy)
-            except ValueError:
-                pass
         def run():
             client = Throne(*options)
             if selected_instance and selected_instance != client.owned.settings.group():
@@ -378,15 +372,6 @@ class ConnectionPanel(QFrame):
                 if active_route.get('name') == ROUTE:
                     if current_route.get('id') != active_route['id']:
                         raise ThroneError('У группы выбранного профиля свой маршрут. В Throne выберите для неё общий маршрут.')
-                    bound_address = client.owned.settings.value('route_source')
-                    binding = f'{address}/{native_id}'
-                    if not bound_address:
-                        if not migrate:
-                            raise ThroneError('Обновите прежний маршрут в разделе «Маршруты».')
-                        migrate(client, previous, self.window.throne_previous.emit)
-                    elif bound_address != binding:
-                        client.rebind_route(active_route, binding, lambda: http_profile(
-                            client, address, probe, credentials, verify=False, native_id=native_id), profile)
                 original['instance'] = instance
                 original['applied'] = {'profile': profile, 'route': before['route'],
                                        'tun': status['tun'], 'system_proxy': status['system_proxy']}
