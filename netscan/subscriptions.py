@@ -1,20 +1,27 @@
 """Manage subscription-backed groups on the local Throne instance."""
-from datetime import datetime
 import base64
+from contextlib import contextmanager
+from datetime import datetime
 import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
+import threading
+import time
 from urllib.parse import urlsplit
 
+import httpx
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QTableWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QTableWidget, QToolButton,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from netscan.throne import Throne, ThroneError
+from netscan.preferences import SERVICE, _vault
 
 
 def _read(stream, size):
@@ -24,7 +31,7 @@ def _read(stream, size):
     return data
 
 
-def _create_group(client, name, url):
+def _create_group(client, name, url, *, managed=False):
     # thronectl call takes JSON on argv. Send the private URL over Throne API v1
     # directly: https://github.com/throneproj/Throne-api/blob/main/spec/protocol.md
     token = client.environment.get('THRONE_KEY')
@@ -34,7 +41,7 @@ def _create_group(client, name, url):
     if len(key) != 32:
         raise ThroneError('Проверьте ключ API в настройках подключения к Throne.')
     host, port = client.address.rsplit(':', 1)
-    body = {'name': name, 'url': url, 'auto_update': True, 'update': True, 'wait': True, 'timeout': 12}
+    body = {'name': name, 'url': url, 'auto_update': not managed, 'update': True, 'wait': True, 'timeout': 12}
     request = json.dumps({'method': 'POST', 'path': '/v1/groups', 'body': body}).encode()
     client_hello = os.urandom(16)
     with socket.create_connection((host.strip('[]'), int(port)), timeout=17) as sock:
@@ -53,12 +60,139 @@ def _create_group(client, name, url):
             reply = json.loads(ChaCha20Poly1305(incoming).decrypt(nonce, _read(stream, size), length))
     if not 200 <= reply['status'] < 300:
         raise ThroneError('Throne отклонил подписку. Проверьте адрес и обновите список.')
+    if managed:
+        return reply['body']
     update = reply['body'].get('update')
     if isinstance(update, dict) and update.get('ok') is False:
         return 'Группа создана. Загрузка узлов не удалась.'
     if update is None:
         return 'Запрос принят. Обновите список для проверки результата.'
     return 'Подписка добавлена.'
+
+
+CLASSIC_PROXY = 'http://10.0.0.1:3128'
+
+
+def _download(url, username, password, proxy=CLASSIC_PROXY):
+    # Check proxy authentication before supplying credentials, as the scanner does.
+    limits = httpx.Timeout(8, connect=5)
+    try:
+        auth = None
+        if username:
+            with httpx.Client(proxy=proxy, trust_env=False, timeout=limits) as client:
+                with client.stream('GET', 'http://example.com/') as challenge:
+                    if challenge.status_code == 407:
+                        if not challenge.headers.get('proxy-authenticate', '').lower().startswith('basic'):
+                            raise ThroneError('Академический прокси запросил неподдерживаемую авторизацию.')
+                        auth = (username, password)
+        with httpx.Client(proxy=httpx.Proxy(proxy, auth=auth), trust_env=False, timeout=limits,
+                          follow_redirects=True, max_redirects=5, headers={'User-Agent': 'Throne'}) as client:
+            start = time.monotonic()
+            with client.stream('GET', url) as response:
+                response.raise_for_status()
+                headers = {key: value for key, value in response.headers.items()
+                           if key in ('content-type', 'subscription-userinfo', 'profile-update-interval')}
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    if len(data) + len(chunk) > 16 * 1024 * 1024 or time.monotonic() - start > 45:
+                        raise ThroneError('Превышен лимит загрузки подписки (16 МБ или 45 секунд).')
+                    data.extend(chunk)
+                if not data:
+                    raise ThroneError('Провайдер вернул пустую подписку.')
+                return bytes(data), headers
+    except httpx.HTTPError:
+        raise ThroneError('Загрузка через 10.0.0.1:3128 не удалась. Проверьте прокси, авторизацию и ссылку.') from None
+
+
+@contextmanager
+def _local_feed(port, path, data, headers):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if not secrets.compare_digest(self.path, path):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    try:
+        server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    except OSError:
+        raise ThroneError('Локальный порт этой подписки занят. Повторите после освобождения порта.') from None
+    with server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+class AcademicFeeds:
+    def __init__(self, client):
+        self.client = client
+        # The same address can be reused by an isolated Throne. Tie records to its API identity.
+        token = client.environment.get('THRONE_KEY') or Path(client.environment['THRONE_KEY_FILE']).read_text()
+        self.account = 'academic-feeds-' + hmac.digest(token.strip().encode(), client.address.encode(), 'sha256').hex()
+        try:
+            self.vault = _vault()
+            self.records = json.loads(self.vault.get_password(SERVICE, self.account) or '{}')
+        except Exception:
+            raise ThroneError('Для академической подписки разблокируйте системное хранилище паролей.') from None
+
+    def save(self):
+        try:
+            self.vault.set_password(SERVICE, self.account, json.dumps(self.records))
+        except Exception:
+            raise ThroneError('Не удалось сохранить параметры подписки в системном хранилище.') from None
+
+    def refresh(self, title, group_id, url, credentials):
+        entry = self.records.get(title)
+        if entry and group_id is not None and entry.get('group') not in (None, group_id):
+            return None
+        if entry is None and not url:
+            return None
+        if entry and url and entry['url'] != url:
+            raise ThroneError('Это название занято другой подпиской. Выберите новое название.')
+        groups = self.client.request('GET', 'groups')['groups']
+        existing = [g for g in groups if g['name'] == title]
+        if len(existing) > 1 or (existing and (not entry or not existing[0]['subscription'])):
+            raise ThroneError('В Throne уже есть группа с таким названием. Выберите уникальное название.')
+        if entry and existing and entry.get('group') not in (None, existing[0]['id']):
+            raise ThroneError('Группа в Throne была заменена. Добавьте подписку с новым названием.')
+        if group_id is not None and not existing:
+            raise ThroneError('Группа удалена. Обновите список.')
+        data, headers = _download(url or entry['url'], *credentials)
+        record = entry or {'url': url, 'port': 0, 'path': '/' + secrets.token_urlsafe(32), 'group': None}
+        with _local_feed(record['port'], record['path'], data, headers) as port:
+            if not entry:
+                record['port'] = port
+                self.records[title] = record
+                self.save()
+            if existing:
+                gid = existing[0]['id']
+                reply = self.client.request('POST', f'groups/{gid}/update', {'wait': True, 'timeout': 6})
+            else:
+                reply = _create_group(self.client, title, f"http://127.0.0.1:{port}{record['path']}", managed=True)
+                gid = reply['group']['id']
+            if record.get('group') != gid:
+                record['group'] = gid
+                self.save()
+            if not (reply.get('update') or {}).get('ok'):
+                raise ThroneError('Группа сохранена. Throne не подтвердил обновление узлов. Повторите обновление.')
+        return 'Подписка обновлена через 10.0.0.1:3128.'
+
+    def forget(self, title, gid):
+        if self.records.get(title, {}).get('group') == gid:
+            del self.records[title]
+            self.save()
 
 
 class SubscriptionsPage(QWidget):
@@ -85,7 +219,13 @@ class SubscriptionsPage(QWidget):
         buttons.addWidget(window.button('Обновить список', self.refresh))
         self.nodes_button = window.button('Узлы', self.show_nodes)
         buttons.addWidget(self.nodes_button)
-        self.update_button = window.button('Обновить подписку', self.update_selected)
+        self.update_button = QToolButton()
+        self.update_button.setText('Обновить через академический прокси')
+        self.update_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.update_button.clicked.connect(self.update_selected)
+        menu = QMenu(self.update_button)
+        menu.addAction('Штатное обновление в Throne', self.update_native)
+        self.update_button.setMenu(menu)
         self.delete_button = window.button('Удалить', self.delete_selected)
         buttons.addWidget(self.update_button)
         buttons.addStretch()
@@ -153,6 +293,9 @@ class SubscriptionsPage(QWidget):
         url.setPlaceholderText('https://…')
         form.addRow('Название группы', name)
         form.addRow('Ссылка подписки', url)
+        academic = QCheckBox('Загружать через 10.0.0.1:3128')
+        academic.setChecked(True)
+        form.addRow('', academic)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -168,7 +311,11 @@ class SubscriptionsPage(QWidget):
             self.status.setText('Введите полный HTTP(S)-адрес подписки.')
             return
         title = name.text().strip() or parsed.hostname
-        self.perform(lambda client: _create_group(client, title, link))
+        if academic.isChecked():
+            credentials = self.window.username.text(), self.window.password.text()
+            self.perform(lambda client: AcademicFeeds(client).refresh(title, None, link, credentials))
+        else:
+            self.perform(lambda client: _create_group(client, title, link))
 
     def show_nodes(self):
         item = self.table.item(self.table.currentRow(), 0)
@@ -218,6 +365,22 @@ class SubscriptionsPage(QWidget):
         if item:
             group_id = item.data(Qt.ItemDataRole.UserRole)
 
+            title = item.text()
+            credentials = self.window.username.text(), self.window.password.text()
+
+            def update(client):
+                message = AcademicFeeds(client).refresh(title, group_id, None, credentials)
+                if message is not None:
+                    return message
+                raise ThroneError('Группа добавлена в Throne напрямую. Для обновлений через академический прокси добавьте её ссылку в NetScan с новым названием.')
+
+            self.perform(update)
+
+    def update_native(self):
+        item = self.table.item(self.table.currentRow(), 0)
+        if item:
+            group_id = item.data(Qt.ItemDataRole.UserRole)
+
             def update(client):
                 result = client.request('POST', f'groups/{group_id}/update', {'wait': True, 'timeout': 5})
                 if (result.get('update') or {}).get('ok'):
@@ -239,6 +402,10 @@ class SubscriptionsPage(QWidget):
 
             def remove(client):
                 client.request('DELETE', f'groups/{group_id}')
+                try:
+                    AcademicFeeds(client).forget(title, group_id)
+                except ThroneError:
+                    return 'Группа удалена. Запись в системном хранилище пока сохранена.'
                 return 'Подписка удалена.'
 
             self.perform(remove)
