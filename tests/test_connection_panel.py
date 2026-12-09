@@ -185,3 +185,41 @@ def test_history_recovers_previous_version_and_preserves_last_connection(tmp_pat
     reopened.set_chain(7, 'Готовый профиль', 'xray')
     assert reopened.chain_id == 7 and reopened.native_id is None
     parent.close()
+
+
+def test_primary_action_reflects_selected_vpn_or_http_source():
+    from netscan.connection_ui import power_action
+
+    source = '192.0.2.1:3128'
+    active = dict(state='running', profile=dict(id=9, type='http', address=source))
+    assert power_action(active, None, source) == 'stop'
+    assert power_action(active, None, '192.0.2.2:3128') == 'switch'
+    assert power_action(active, 5, source) == 'switch'
+    assert power_action(dict(active, profile=dict(id=5, type='custom')), 5, source) == 'stop'
+    for state, expected in [('idle', 'start'), ('connecting', 'connecting'), ('stopping', 'stopping')]:
+        assert power_action(dict(state=state), None, source) == expected
+    assert power_action({}, None, source) is None
+
+
+def test_stop_rechecks_active_profile_before_changing_connection():
+    import pytest
+    from netscan.connection_ui import stop_selected
+    from netscan.throne import ThroneError
+
+    class API:
+        active = 11
+        deletions = 0
+
+        def request(self, method, path):
+            if method == 'GET':
+                return dict(state='running', profile=dict(id=self.active)) if self.active else dict(state='idle')
+            assert (method, path) == ('DELETE', 'connection')
+            self.deletions += 1
+            self.active = None
+
+    client = API()
+    with pytest.raises(ThroneError, match='изменился'):
+        stop_selected(client, 9)
+    assert client.deletions == 0
+    assert stop_selected(client, 11)['state'] == 'idle'
+    assert client.deletions == 1

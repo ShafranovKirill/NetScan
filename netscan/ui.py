@@ -789,9 +789,10 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         live = self.connection_panel.live
-        if live.busy:
+        if live.busy or live.status_pending:
             live.again = False
             live.timer.stop()
+            live.status_timer.stop()
             live.stop.set()
             self.state.setText('Завершаем проверку подключения…')
             QTimer.singleShot(200, self.close)

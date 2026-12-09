@@ -58,6 +58,7 @@ def internet_available(client):
 
 class HomeStatus(QWidget):
     completed = Signal(int, object)
+    status_received = Signal(int, object)
 
     def __init__(self, panel):
         super().__init__(panel)
@@ -83,6 +84,35 @@ class HomeStatus(QWidget):
         self.timer.setInterval(60000)
         self.timer.timeout.connect(lambda: None if self.busy else self.refresh())
         self.timer.start()
+        self.status_epoch = 0
+        self.monitor_options = None
+        self.status_pending = False
+        self.status_received.connect(self.display_status)
+        self.status_timer = QTimer(self)
+        self.status_timer.setInterval(2000)
+        self.status_timer.timeout.connect(self.poll_status)
+        self.status_timer.start()
+
+    def poll_status(self):
+        if (not self.isVisible() or self.status_pending or not self.monitor_options
+                or self.panel.window.task_running()):
+            return
+        epoch, options = self.status_epoch, self.monitor_options
+        self.status_pending = True
+
+        def work():
+            try:
+                status = Throne(*options).request('GET', 'status')
+            except Exception:
+                status = {}
+            self.status_received.emit(epoch, status)
+
+        QThreadPool.globalInstance().start(work)
+
+    def display_status(self, epoch, status):
+        self.status_pending = False
+        if epoch == self.status_epoch and not self.panel.window.task_running():
+            self.panel.receive_status(status)
 
     def refresh(self, speed=False):
         if not self.isVisible():
@@ -109,7 +139,6 @@ class HomeStatus(QWidget):
             source = ''
             message = 'Нет связи с Throne'
             measurable = False
-            active_id = None
             try:
                 if not speed:
                     host, port = address.rsplit(':', 1)
@@ -136,7 +165,6 @@ class HomeStatus(QWidget):
                     return
                 status = client.request('GET', 'status')
                 active = status.get('profile') or {}
-                active_id = active.get('id')
                 hops = []
                 if active.get('type') == 'chain':
                     config = client.request('GET', f'profiles/{active["id"]}/config')
@@ -162,7 +190,6 @@ class HomeStatus(QWidget):
                             message += '\n' + ('Интернет доступен' if online else 'Доступ в интернет не подтверждён')
                     latest = client.request('GET', 'status')
                     if session_identity(latest) != session_identity(status):
-                        active_id = (latest.get('profile') or {}).get('id')
                         message = current_path(latest) + '\nПодключение изменилось во время проверки'
                 elif status.get('state') == 'running':
                     message += '\nДля проверки интернета включите локальный вход Throne'
@@ -170,7 +197,7 @@ class HomeStatus(QWidget):
                 if measurable:
                     message += '\n' + ('Замер скорости не удался' if speed else 'Доступ в интернет не подтверждён')
             finally:
-                self.completed.emit(serial, (source, message, measurable, active_id, speed))
+                self.completed.emit(serial, (source, message, measurable, speed))
 
         QThreadPool.globalInstance().start(work)
 
@@ -180,10 +207,7 @@ class HomeStatus(QWidget):
             self.again = False
             self.refresh()
         elif serial == self.serial:
-            source, message, measurable, active_id, measured = value
-            if self.panel.active_id != active_id:
-                self.panel.active_id = active_id
-                self.panel.update_targets()
+            source, message, measurable, measured = value
             if not measured:
                 self.panel.source_hint.setText(source or 'Доступность неизвестна')
             self.speed.setText('Проверить скорость')

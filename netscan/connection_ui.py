@@ -15,6 +15,27 @@ from netscan.source_ui import CLASSIC, SourceDialog
 from netscan.throne import GROUP, ROUTE, Throne, ThroneError
 
 
+def power_action(status, vpn_id, address):
+    state = status.get('state')
+    profile = status.get('profile') or {}
+    if state == 'running':
+        selected = (profile.get('id') == vpn_id if vpn_id is not None
+                    else profile.get('type') == 'http' and profile.get('address') == address)
+        return 'stop' if selected else 'switch'
+    return 'start' if state == 'idle' else state
+
+
+def stop_selected(client, expected_id):
+    status = client.request('GET', 'status')
+    if status.get('state') != 'running' or (status.get('profile') or {}).get('id') != expected_id:
+        raise ThroneError('Активный профиль изменился в Throne. Проверьте подключение и повторите.')
+    client.request('DELETE', 'connection')
+    status = client.request('GET', 'status')
+    if status.get('state') != 'idle':
+        raise ThroneError('Throne ещё не подтвердил отключение.')
+    return status
+
+
 def capture(client):
     status, routes = client.snapshot()
     if status['state'] not in ('running', 'idle'):
@@ -93,6 +114,8 @@ class ConnectionPanel(QFrame):
         self.address = window.settings.value('connection/hop', CLASSIC)
         self.chain_id = None
         self.active_id = None
+        self.connection_status = {}
+        self.api_instance = None
         self.mode = QComboBox()
         self.mode.addItem('Системный прокси', False)
         self.mode.addItem('TUN', True)
@@ -162,7 +185,7 @@ class ConnectionPanel(QFrame):
         actions = QHBoxLayout()
         self.enable = PrimaryPushButton(FluentIcon.POWER_BUTTON, 'Включить')
         self.enable.setMinimumHeight(46)
-        self.enable.clicked.connect(self.connect_selected)
+        self.enable.clicked.connect(self.toggle_connection)
         actions.addWidget(self.live, 1)
         actions.addWidget(self.enable, 1)
         card.addLayout(actions)
@@ -237,7 +260,48 @@ class ConnectionPanel(QFrame):
                               else 'По желанию. Можно подключиться только через источник.')
         self.choose.setText('Сменить VPN' if self.chain_id is not None else 'Добавить VPN')
         self.remove_vpn.setVisible(self.chain_id is not None)
+        self.update_power()
+
+    def update_power(self):
+        use_vpn = self.window.settings.value('connection/use_vpn', True, type=bool)
+        self.action = power_action(self.connection_status, self.chain_id if use_vpn else None, self.address)
+        labels = {'start': 'Включить', 'stop': 'Выключить', 'switch': 'Переключиться на выбранный',
+                  'connecting': 'Подключаем…', 'stopping': 'Отключаем…'}
+        self.enable.setText(labels.get(self.action, 'Нет связи с Throne'))
+        available = self.action in ('start', 'stop', 'switch')
+        self.enable.setEnabled(available)
+        self.remove_vpn.setEnabled(available)
         self.remove_vpn.setText('Выключить VPN' if self.active_id == self.chain_id else 'Включить VPN')
+
+    def receive_status(self, status):
+        self.connection_status = status
+        self.active_id = (status.get('profile') or {}).get('id')
+        self.update_power()
+
+    def toggle_connection(self):
+        if self.action in ('start', 'switch'):
+            self.connect_selected()
+            return
+        if self.action != 'stop' or self.window.task_running():
+            return
+        options = self.window.routes.client_options()
+        expected_id = self.active_id
+        instance = self.api_instance
+
+        def run():
+            client = Throne(*options)
+            if instance != client.owned.settings.group():
+                raise ThroneError('Экземпляр Throne изменился. Обновите подключение.')
+            return stop_selected(client, expected_id)
+
+        def done(status):
+            self.receive_status(status)
+            self.window.state.clear()
+            self.live.refresh()
+
+        if self.window.run_task(run, done, self.failed):
+            self.live.status_epoch += 1
+            self.receive_status({'state': 'stopping'})
 
     def clear_chain(self):
         self.window.settings.remove('connection/native_id')
@@ -272,11 +336,16 @@ class ConnectionPanel(QFrame):
                 if saved_instance != instance or not saved or (self.kind == 'chain' and saved['type'] != 'chain'):
                     self.clear_chain()
             self.recover_last_connection(profiles, instance)
-            self.active_id = (status.get('profile') or {}).get('id')
+            self.api_instance = instance
+            self.live.monitor_options = options
+            self.receive_status(status)
             self.window.routes.snapshot_received(reply)
             self.update_targets()
             self.live.refresh()
 
+        if self.live.monitor_options != options:
+            self.live.monitor_options = None
+        self.live.status_epoch += 1
         self.window.run_task(run, ready, self.failed)
 
     def choose_chain(self):
@@ -289,6 +358,7 @@ class ConnectionPanel(QFrame):
         return selected
 
     def failed(self, message):
+        self.receive_status({})
         self.window.state.setText(message)
 
     def toggle_vpn(self):
@@ -375,11 +445,11 @@ class ConnectionPanel(QFrame):
                     settings.remove(key)
                     settings.sync()
                 raise error
-            return status['profile'], path
+            return status, path, instance
 
         def done(value):
-            profile, path = value
-            self.active_id = profile['id']
+            status, path, self.api_instance = value
+            self.receive_status(status)
             self.window.settings.setValue('connection/use_vpn', use_vpn)
             self.update_targets()
             self.live.refresh()
@@ -390,6 +460,8 @@ class ConnectionPanel(QFrame):
             self.window.state.clear()
 
         if self.window.run_task(run, done, self.failed):
+            self.live.status_epoch += 1
+            self.receive_status({'state': 'connecting'})
             self.window.state.setText('Подключаем…')
 
     def restore_original(self):
@@ -411,10 +483,12 @@ class ConnectionPanel(QFrame):
             self.window.routes.snapshot_received(value)
             self.window.settings.remove('connection/original')
             self.window.settings.sync()
-            self.active_id = (value[0][0].get('profile') or {}).get('id')
+            self.receive_status(value[0][0])
             self.update_targets()
             self.live.refresh()
             self.window.state.setText('Предыдущие настройки Throne восстановлены')
 
         if self.window.run_task(run, done, self.failed):
+            self.live.status_epoch += 1
+            self.receive_status({'state': 'connecting'})
             self.window.state.setText('Восстанавливаем подключение…')

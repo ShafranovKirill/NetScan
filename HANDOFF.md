@@ -116,3 +116,7 @@ Isolated Throne 1.4.1 traffic checks sent matched and unmatched domains through 
 Global allowlist activation is confined to Routes. Scanner imports add profiles only. Home keeps the last successful connection, speed test and activation; restoration remains in Throne settings. The VPN picker remembers the chosen group and node per API instance. Selection remains independent of optional tests for the highlighted node or the group. Group checks submit verified two-hop test configs in batches of up to six to Throne's URL latency runner under its current concurrency settings.
 
 On isolated Throne 1.4.1, three synthetic endpoints took 2.56 seconds as three single checks and 0.85 seconds as a batch. Cleanup restored the original profile inventory. 49 targeted tests passed.
+
+## 2026-12-09 · Live connection control (0.10.0)
+
+Home polls the Throne connection every two seconds and checks the active profile again before stopping. The separate VPN-off action keeps the academic HTTP connection. Verified idle, active and externally switched profiles on an isolated Throne 1.4.1. Release CI checks the installed application on Windows and Debian 12 amd64.
