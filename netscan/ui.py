@@ -10,11 +10,13 @@ from PySide6.QtGui import QColor, QIcon, QRegularExpressionValidator, QPalette
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPushButton,
     QLineEdit, QListWidget, QAbstractItemView, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QHBoxLayout, QFormLayout, QSpinBox, QDoubleSpinBox, QSplitter,
-    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QCheckBox, QStackedWidget, QFrame, QMenu, QComboBox)
+    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QCheckBox, QStackedWidget, QFrame, QMenu, QComboBox, QScrollArea)
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS,
                           proxy_download_speed)
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.routes_ui import RoutesPage
+from netscan.subscriptions import SubscriptionsPage
+from netscan.connection_ui import ConnectionPanel
 from netscan.throne import Throne, ThroneError
 from netscan import __version__
 from netscan.preferences import load_credentials, save_credentials
@@ -61,7 +63,7 @@ class Task(QThread):
             self.work = None
 
 
-HOME, SCAN, SUBNETS, ROUTES, SETTINGS = range(5)
+HOME, SCAN, SUBNETS, ROUTES, SUBSCRIPTIONS, SETTINGS = range(6)
 
 
 class Window(QMainWindow):
@@ -76,6 +78,7 @@ class Window(QMainWindow):
         self.worker = None
         self.task = None
         self.task_callbacks = None
+        self.pending_page = None
         self.quick = ''
         self.quick_result = None
         self.throne_previous.connect(self.save_previous_route)
@@ -89,8 +92,8 @@ class Window(QMainWindow):
         side = QVBoxLayout(sidebar); side.setContentsMargins(16, 24, 16, 18); side.setSpacing(16)
         brand = QLabel('NetScan'); brand.setObjectName('brand'); side.addWidget(brand)
         self.nav = QListWidget(); self.nav.setObjectName('navigation')
-        self.nav.addItems(['Главная', 'Сканирование', 'Подсети', 'Маршруты', 'Параметры'])
-        self.nav.setFixedHeight(260); side.addWidget(self.nav)
+        self.nav.addItems(['Главная', 'Сканирование', 'Подсети', 'Маршруты', 'Подписки', 'Параметры'])
+        self.nav.setFixedHeight(315); side.addWidget(self.nav)
         side.addStretch()
         self.queue_summary = QLabel(); self.queue_summary.setObjectName('muted'); self.queue_summary.setWordWrap(True)
         side.addWidget(self.queue_summary)
@@ -104,26 +107,40 @@ class Window(QMainWindow):
         home_page = QWidget()
         home = QVBoxLayout(home_page)
         home.addWidget(self.heading('Главная'))
+        home.setSpacing(16)
+        diagnostics_title = QLabel('Проверка прокси')
+        diagnostics_title.setObjectName('sectionTitle')
+        home.addWidget(diagnostics_title)
         home_controls = QHBoxLayout()
         self.classic = self.button('Проверить классический прокси', self.check_classic)
         self.classic.setToolTip('Одна проверка HTTP-прокси 10.0.0.1:3128')
         self.find_first = self.button('Найти доступный адрес', self.find_available)
-        self.find_first.setObjectName('primary')
+        self.classic.setMinimumHeight(44)
+        self.find_first.setMinimumHeight(44)
         home_controls.addWidget(self.classic)
         home_controls.addWidget(self.find_first)
         home_controls.addStretch()
         home.addLayout(home_controls)
-        self.home_result = QLabel('Классический прокси — 10.0.0.1:3128')
+        self.home_result = QLabel()
         self.home_result.setWordWrap(True)
         self.home_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         home.addWidget(self.home_result)
         self.home_priority = QLabel()
+        self.home_priority.setObjectName('muted')
         home.addWidget(self.home_priority)
         home.addStretch()
         self.pages.addWidget(home_page)
 
         scan_page = QWidget(); scan = QVBoxLayout(scan_page); scan.setContentsMargins(0, 0, 0, 0); scan.setSpacing(16)
         scan.addWidget(self.heading('Сканирование'))
+        self.scan_all = QCheckBox('Включить остальные подсети из очереди')
+        self.scan_all.setChecked(self.settings.value('scan_all', False, type=bool))
+        self.scan_all.toggled.connect(lambda value: self.settings.setValue('scan_all', value))
+        self.scan_scope = QLabel()
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(self.scan_scope, 1)
+        scope_row.addWidget(self.scan_all)
+        scan.addLayout(scope_row)
         top = QHBoxLayout()
         self.count = QLabel('0 рабочих · 0 найдено'); self.count.setObjectName('counter')
         top.addWidget(self.count, 1)
@@ -147,10 +164,10 @@ class Window(QMainWindow):
         client_menu.addAction('Throne — импортировать и включить маршруты', lambda: self.import_to_throne(True))
         client_menu.addSeparator()
         client_menu.addAction('Throne — скопировать профили', lambda: self.copy_links(native=True))
-        client_menu.addAction('Nekoray — скопировать HTTP-ссылки', lambda: self.copy_links(native=False))
+        self.neko_copy = client_menu.addAction('Nekoray — скопировать HTTP-ссылки', lambda: self.copy_links(native=False))
         client_menu.addSeparator()
         client_menu.addAction('Throne — сохранить TXT', lambda: self.export_links(native=True))
-        client_menu.addAction('Nekoray — сохранить TXT', lambda: self.export_links(native=False))
+        self.neko_file = client_menu.addAction('Nekoray — сохранить TXT', lambda: self.export_links(native=False))
         self.share.setMenu(client_menu)
         self.share.setObjectName('primary'); sharing.addWidget(self.share)
         sharing.addWidget(self.button('Копировать адреса', self.copy_address))
@@ -214,6 +231,8 @@ class Window(QMainWindow):
 
         self.routes = RoutesPage(self)
         self.pages.addWidget(self.routes)
+        self.subscriptions = SubscriptionsPage(self)
+        self.pages.addWidget(self.subscriptions)
 
         params_page = QWidget(); params_layout = QVBoxLayout(params_page); params_layout.setContentsMargins(0, 0, 0, 0); params_layout.setSpacing(20)
         params_layout.addWidget(self.heading('Параметры'))
@@ -244,12 +263,24 @@ class Window(QMainWindow):
         self.remember = QCheckBox('Запомнить в хранилище паролей'); form.addRow('', self.remember)
         show_password = QCheckBox('Показать пароль')
         show_password.toggled.connect(lambda shown: self.password.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password)); form.addRow('', show_password)
-        note = QLabel('Авторизация используется только по запросу прокси. Системные настройки сети не меняются.'); note.setObjectName('muted'); note.setWordWrap(True); form.addRow(note)
+        note = QLabel('Авторизация используется только по запросу прокси. Параметры подключения на главной применяются через Throne.'); note.setObjectName('muted'); note.setWordWrap(True); form.addRow(note)
         params_layout.addWidget(self.params)
+        self.show_neko = QCheckBox('Показывать Nekoray в меню экспорта')
+        self.show_neko.toggled.connect(self.set_nekoray)
+        self.show_neko.setChecked(self.settings.value('show_nekoray', False, type=bool))
+        self.set_nekoray(self.show_neko.isChecked())
+        form.addRow('', self.show_neko)
+        params_layout.addWidget(self.button('Вернуть настройки NetScan по умолчанию', self.reset_defaults),
+                                alignment=Qt.AlignmentFlag.AlignLeft)
         params_layout.addStretch()
         params_layout.addWidget(self.button('Сохранить параметры', self.save_parameters), alignment=Qt.AlignmentFlag.AlignLeft)
+        params_layout.addWidget(self.routes.api_controls)
         self.settings_notice = QLabel(''); self.settings_notice.setObjectName('muted'); params_layout.addWidget(self.settings_notice)
-        self.pages.addWidget(params_page)
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        settings_scroll.setWidget(params_page)
+        self.pages.addWidget(settings_scroll)
 
         self.state = QLabel('Готово'); self.state.setObjectName('muted'); content_layout.addWidget(self.state)
         self.progress = QProgressBar(); self.progress.setRange(0, 100); self.progress.setValue(0); self.progress.setFixedHeight(8); self.progress.setTextVisible(False); content_layout.addWidget(self.progress)
@@ -260,7 +291,14 @@ class Window(QMainWindow):
         controls.addWidget(self.start); controls.addWidget(self.pause); controls.addWidget(self.stop); controls.addStretch()
         content_layout.addLayout(controls)
         self.nav.currentRowChanged.connect(self.change_page)
-        self.change_page(HOME)
+        self.connection_panel = ConnectionPanel(self)
+        self.connection_panel.layout().setContentsMargins(22, 18, 22, 20)
+        self.connection_panel.layout().setSpacing(13)
+        home.insertWidget(1, self.connection_panel)
+        self.ru_switch = QCheckBox('RU-сервисы напрямую')
+        self.ru_switch.setObjectName('routeSwitch')
+        self.ru_switch.clicked.connect(self.toggle_home_routes)
+        home.insertWidget(2, self.ru_switch)
         self.nav.setCurrentRow(HOME)
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
             value = self.settings.value(name)
@@ -281,8 +319,73 @@ class Window(QMainWindow):
     def change_page(self, index):
         self.pages.setCurrentIndex(index)
         self.start.setVisible(index == SCAN)
+        scanning = bool(self.worker and self.worker.isRunning())
+        self.pause.setVisible(scanning or index == SCAN)
+        self.stop.setVisible(scanning or index == SCAN)
+        self.progress.setVisible(scanning or index == SCAN)
+        self.pending_page = None
+        if self.task_running() and index in (HOME, ROUTES, SUBSCRIPTIONS):
+            self.pending_page = index
+            return
         if index == ROUTES:
             self.routes.refresh()
+        elif index == SUBSCRIPTIONS:
+            self.subscriptions.refresh()
+        elif index == HOME and self.isVisible():
+            self.connection_panel.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.nav.currentRow() == HOME and os.environ.get('NETSCAN_SMOKE_TEST') != '1':
+            QTimer.singleShot(0, self.connection_panel.refresh)
+
+    def toggle_home_routes(self, checked):
+        self.ru_switch.setChecked(self.routes.applied_basic())
+        if self.task_running():
+            self.state.setText('Дождитесь завершения текущей операции.')
+            return
+        self.routes.basic.setChecked(checked)
+        if checked and not self.routes.selected_services:
+            self.routes.select_default_services()
+        try:
+            policy = self.routes.policy()
+        except ValueError as exc:
+            self.state.setText(str(exc))
+            return
+        if policy:
+            self.routes.activate()
+        else:
+            self.routes.deactivate()
+
+    def set_nekoray(self, visible):
+        self.neko_copy.setVisible(visible)
+        self.neko_file.setVisible(visible)
+        self.settings.setValue('show_nekoray', visible)
+
+    def reset_defaults(self):
+        if self.task_running() or (self.worker and self.worker.isRunning()):
+            self.state.setText('Дождитесь завершения текущей операции.')
+            return
+        if QMessageBox.question(self, 'Сбросить настройки NetScan?',
+                                'Восстановить параметры поиска, видимость Nekoray и наборы маршрутов?') != QMessageBox.StandardButton.Yes:
+            return
+        self.port.setValue(3128)
+        self.parallel.setValue(12)
+        self.timeout.setValue(.8)
+        self.limit.setValue(0)
+        self.mask.setValue(24)
+        self.primary.setEditText(DEFAULT_PRIMARY)
+        self.show_neko.setChecked(False)
+        self.scan_all.setChecked(False)
+        self.routes.basic.setChecked(True)
+        self.routes.select_default_services()
+        self.routes.mobile.setChecked(False)
+        self.routes.direct.clear()
+        self.routes.overrides.clear()
+        self.routes.render_rules()
+        self.routes.save()
+        self.save()
+        self.settings_notice.setText('Настройки NetScan восстановлены. Новые правила можно применить в «Маршрутах».')
 
     def save_previous_route(self, route_id):
         self.settings.setValue('throne/previous', route_id)
@@ -312,6 +415,8 @@ class Window(QMainWindow):
         self.task.deleteLater()
         self.task = None
         self.task_callbacks = None
+        if self.pending_page == self.nav.currentRow():
+            self.change_page(self.pending_page)
 
     def measure_speed(self):
         selected = self.table.selectionModel().selectedRows()
@@ -351,6 +456,7 @@ class Window(QMainWindow):
         except (RuntimeError, ValueError) as exc:
             self.state.setText(str(exc))
             return
+        basic = self.routes.basic.isChecked()
         credentials = (self.username.text(), self.password.text()) if self.include_credentials.isChecked() else ('', '')
         options = self.routes.client_options()
         previous = self.settings.value('throne/previous', -1, type=int)
@@ -373,6 +479,8 @@ class Window(QMainWindow):
             note, snapshot = value
             self.state.setText(note)
             if snapshot:
+                if policy:
+                    self.settings.setValue('throne/applied_basic', basic)
                 self.routes.snapshot_received(snapshot)
 
         if self.run_task(run, done, self.state.setText):
@@ -385,6 +493,7 @@ class Window(QMainWindow):
         number = self.networks.count()
         self.queue_summary.setText(f'В очереди: {number} подсетей\nПорт {self.port.value()}')
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
+        self.scan_scope.setText(f'Основная подсеть  {priority}')
         self.home_priority.setText(f'Первая подсеть быстрого поиска — {priority}')
         choices = prioritize(self.queue(), priority)
         if choices != [self.primary.itemText(i) for i in range(self.primary.count())]:
@@ -485,7 +594,7 @@ class Window(QMainWindow):
     def start_scan(self):
         networks = self.queue()
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
-        self.launch(prioritize(networks, priority) if priority in networks else networks)
+        self.launch(prioritize(networks, priority) if self.scan_all.isChecked() else [priority])
 
     def check_classic(self):
         options = self.options()
@@ -493,7 +602,8 @@ class Window(QMainWindow):
         self.launch(['10.0.0.1/32'], options, quick='classic')
 
     def find_available(self):
-        networks = prioritize(self.queue(), self.settings.value('primary_network', DEFAULT_PRIMARY))
+        priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
+        networks = prioritize(self.queue(), priority) if self.scan_all.isChecked() else [priority]
         self.launch(networks, self.options(), quick='first')
 
     def launch(self, networks, options=None, quick=''):
@@ -539,6 +649,7 @@ class Window(QMainWindow):
         self.classic.setEnabled(False); self.find_first.setEnabled(False); self.speed.setEnabled(False)
         self.pause.setEnabled(True); self.stop.setEnabled(True)
         self.progress.setValue(0); self.state.setText('Поиск запущен…')
+        self.pause.show(); self.stop.show(); self.progress.show()
         self.worker.start()
 
     def scan_result(self, result):
@@ -597,6 +708,7 @@ class Window(QMainWindow):
         if self.last_summary == 'Завершено':
             self.progress.setValue(100)
         self.persist_results()
+        self.change_page(self.nav.currentRow())
 
     def toggle_pause(self):
         scanner = self.worker.scanner
@@ -702,6 +814,11 @@ class Window(QMainWindow):
 
 STYLE = '''
 QWidget { background: #111821; color: #e4eaf1; font-family: "Segoe UI", "Noto Sans", sans-serif; font-size: 13px; }
+QFrame#connectionPanel { background: #192630; border: 1px solid #345047; border-radius: 12px; }
+QFrame#connectionPanel QLabel { background: transparent; color: #b7c8c3; }
+QCheckBox#routeSwitch { font-weight: 600; padding: 10px 0; }
+QCheckBox#routeSwitch::indicator { width: 23px; height: 19px; border-radius: 5px; }
+QLabel#sectionTitle { font-size: 17px; font-weight: 600; padding-top: 12px; }
 QFrame#sidebar { background: #0b1118; border-right: 1px solid #223040; }
 QLabel#brand { background: transparent; color: #e8f5f2; font-size: 25px; font-weight: 700; padding: 0 10px 18px; }
 QLabel#heading { font-size: 25px; font-weight: 600; padding-bottom: 4px; }

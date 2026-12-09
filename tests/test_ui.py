@@ -57,12 +57,14 @@ def test_mask_and_ipv4_validation(window):
         assert 'четырёх' in window.input_hint.text() or 'Неверный' in window.input_hint.text()
 
 
-def test_sidebar_and_empty_start(window):
+def test_sidebar_and_default_scan(window, monkeypatch):
     assert window.pages.currentIndex() == ui.HOME
     window.nav.setCurrentRow(ui.SETTINGS)
     assert window.pages.currentIndex() == ui.SETTINGS
+    calls = []
+    monkeypatch.setattr(window, "launch", calls.append)
     window.start_scan()
-    assert window.pages.currentIndex() == ui.SUBNETS
+    assert calls == [["10.133.51.0/24"]]
     assert window.worker is None
 
 
@@ -204,7 +206,8 @@ def test_home_quick_actions_use_fixed_proxy_and_priority(window, monkeypatch):
 
     window.find_available()
     args, kwargs = calls.pop()
-    assert args[0] == ['10.133.51.0/24', '192.0.2.0/24']
+    assert args[0] == ['10.133.51.0/24']
+    window.scan_all.setChecked(True)
     assert args[1].port == 8111
     assert kwargs['quick'] == 'first'
 
@@ -233,3 +236,19 @@ def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
     assert window.routes.client_options() == ('127.0.0.1:19095', 'synthetic-key')
     assert 'synthetic-key' not in open(window.settings.fileName(), encoding='utf-8').read()
     APP.clipboard().clear()
+
+
+def test_defaults_restore_advanced_preferences(window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    window.show_neko.setChecked(True)
+    assert window.neko_copy.isVisible() and window.neko_file.isVisible()
+    window.scan_all.setChecked(True)
+    window.port.setValue(8111)
+    window.routes.mobile.setChecked(True)
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
+    window.reset_defaults()
+    assert not window.neko_copy.isVisible() and not window.neko_file.isVisible()
+    assert not window.scan_all.isChecked()
+    assert window.port.value() == 3128 and window.routes.basic.isChecked()
+    assert not window.routes.mobile.isChecked()

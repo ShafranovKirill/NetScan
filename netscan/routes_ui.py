@@ -41,11 +41,20 @@ class RoutesPage(QWidget):
         key_controls.addWidget(window.button('Вставить настройки', self.paste_api))
         key_controls.addWidget(window.button('Запомнить ключ', self.remember_api))
         api.addRow('Ключ API', key_controls)
-        layout.addLayout(api)
+        api_box = QWidget()
+        api_box.setLayout(api)
+        api_box.hide()
+        advanced = window.button('Настроить соединение с Throne', lambda: api_box.setVisible(not api_box.isVisible()))
+        self.api_controls = QWidget()
+        api_layout = QVBoxLayout(self.api_controls)
+        api_layout.setContentsMargins(0, 0, 0, 0)
+        api_layout.addWidget(advanced)
+        api_layout.addWidget(api_box)
         self.status = QLabel('Проверяем локальный Throne…')
         self.status.setWordWrap(True)
         connection = QHBoxLayout()
         connection.addWidget(self.status, 1)
+        connection.addWidget(window.button('Настройки Throne', lambda: window.nav.setCurrentRow(window.pages.count() - 1)))
         connection.addWidget(window.button('Проверить Throne', self.refresh))
         layout.addLayout(connection)
 
@@ -60,9 +69,16 @@ class RoutesPage(QWidget):
         presets.addStretch()
         layout.addLayout(presets)
 
+        extra = QWidget()
+        extra_layout = QVBoxLayout(extra)
+        extra_layout.setContentsMargins(0, 0, 0, 0)
+        extra_toggle = window.button('Дополнительные правила', lambda: extra.setVisible(not extra.isVisible()))
+        layout.addWidget(extra_toggle)
+        layout.addWidget(extra)
+        extra.setVisible(bool(self.overrides or self.settings.value('throne/direct', '')))
         self.direct = QPlainTextEdit(self.settings.value('throne/direct', ''))
         self.direct.setPlaceholderText('Дополнительные домены напрямую, по одному на строку')
-        layout.addWidget(self.direct, 1)
+        extra_layout.addWidget(self.direct, 1)
 
         custom = QHBoxLayout()
         self.domain = QLineEdit()
@@ -72,14 +88,15 @@ class RoutesPage(QWidget):
         custom.addWidget(self.domain, 1)
         custom.addWidget(self.outbound, 1)
         custom.addWidget(window.button('Назначить', self.add_rule))
-        layout.addLayout(custom)
+        extra_layout.addLayout(custom)
         self.rules = QListWidget()
         self.rules.setMaximumHeight(105)
-        layout.addWidget(self.rules)
+        extra_layout.addWidget(self.rules)
         self.render_rules()
 
         actions = QHBoxLayout()
-        actions.addWidget(window.button('Удалить правило', self.remove_rule))
+        extra_layout.addWidget(window.button('Удалить правило', self.remove_rule))
+        layout.addStretch()
         actions.addStretch()
         self.disable = window.button('Выключить', self.deactivate)
         self.disable.setEnabled(False)
@@ -194,6 +211,12 @@ class RoutesPage(QWidget):
             self.render_rules()
             self.save()
 
+    def select_default_services(self):
+        self.selected_services = list(SERVICE_DOMAINS)
+
+    def applied_basic(self):
+        return self.enabled and self.settings.value('throne/applied_basic', True, type=bool)
+
     def policy(self):
         domains = [domain for service in self.selected_services
                    for domain in SERVICE_DOMAINS.get(service, ())] if self.basic.isChecked() else []
@@ -212,12 +235,15 @@ class RoutesPage(QWidget):
         current = status.get('route') or {}
         self.enabled = any(route['active'] and route['name'] == ROUTE for route in routes)
         self.disable.setEnabled(self.enabled)
+        self.window.ru_switch.setChecked(self.applied_basic())
         state = 'NetScan включён' if self.enabled and current.get('name') == ROUTE else 'Маршруты NetScan выключены'
         self.status.setText(f'Throne {status.get("version", "")} • {state} • {current.get("name", "Маршрут не выбран")}')
 
     def failed(self, message):
         self.connected = False
         self.status.setText(message)
+        self.window.state.setText(message)
+        self.window.ru_switch.setChecked(self.applied_basic())
 
     def poll(self):
         if self.connected and self.isVisible():
@@ -253,7 +279,14 @@ class RoutesPage(QWidget):
                 raise RuntimeError('Один из назначенных профилей удалён из Throne. Замените его в правилах.')
             return client.activate(policy, previous, self.window.throne_previous.emit), profiles
 
-        self.window.run_task(run, self.snapshot_received, self.failed)
+        basic = self.basic.isChecked()
+
+        def applied(value):
+            self.settings.setValue('throne/applied_basic', basic)
+            self.snapshot_received(value)
+            self.window.state.setText(self.status.text())
+
+        self.window.run_task(run, applied, self.failed)
 
     def deactivate(self):
         options = self.client_options()
@@ -263,4 +296,8 @@ class RoutesPage(QWidget):
             client = Throne(*options)
             return client.deactivate(previous), client.profiles()
 
-        self.window.run_task(run, self.snapshot_received, self.failed)
+        def done(value):
+            self.snapshot_received(value)
+            self.window.state.setText(self.status.text())
+
+        self.window.run_task(run, done, self.failed)

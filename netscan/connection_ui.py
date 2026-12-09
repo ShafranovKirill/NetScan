@@ -142,7 +142,7 @@ class ConnectionPanel(QFrame):
         target = self.target.currentData()
         if source in ('vpn', 'http') and target is None:
             self.status.setText('Сначала найдите рабочий HTTP-прокси.' if source == 'http'
-                                else 'Подключите Throne в «Маршрутах» и выберите профиль.')
+                                else 'Подключите Throne в «Параметрах» и выберите профиль.')
             self.refresh()
             return
         options = self.window.routes.client_options()
@@ -208,8 +208,10 @@ class ConnectionPanel(QFrame):
             if original['address'] != client.address:
                 raise ThroneError('Для возврата укажите исходный адрес локального API Throne.')
             restore(client, original['state'])
+            return client.snapshot(), client.profiles()
 
-        def done(_):
+        def done(value):
+            self.window.routes.snapshot_received(value)
             self.window.settings.remove('connection/original')
             self.window.settings.sync()
             self.reset.setEnabled(False)

@@ -72,3 +72,9 @@ use a Throne-created chain for the initial workflow and verify supported group
 front-proxy configuration before automating chains. Subscription fetching and
 profile tests over the academic path need separate verification. These ideas
 are outside this version.
+
+## 2026-12-09 · Desktop controls and subscriptions
+
+Branch `feat/throne-integration` now includes the Home connection panel, subscription groups and node latency tests, a quick RU route switch and settings reset. The primary subnet is the default scan scope. Include the rest of the saved queue explicitly. Nekoray export is optional under Settings. Connection management uses the user's local Throne API. The first Home connection change saves the previous profile, route and modes for restoration. Existing VPN chains can be selected. TUN privilege is supplied by Throne.
+
+Tested against an isolated Throne 1.4.1 on loopback. Home applied and disabled the RU preset, selected direct mode and restored the previous state. A local subscription fixture verified create, download, update and delete. The user's live TUN and real subscription providers were not exercised. UI and core checks ran offscreen on Linux.

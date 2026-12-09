@@ -83,6 +83,8 @@ class SubscriptionsPage(QWidget):
         layout.addWidget(self.table, 1)
         buttons = QHBoxLayout()
         buttons.addWidget(window.button('Обновить список', self.refresh))
+        self.nodes_button = window.button('Узлы', self.show_nodes)
+        buttons.addWidget(self.nodes_button)
         self.update_button = window.button('Обновить подписку', self.update_selected)
         self.delete_button = window.button('Удалить', self.delete_selected)
         buttons.addWidget(self.update_button)
@@ -97,6 +99,7 @@ class SubscriptionsPage(QWidget):
 
     def selection_changed(self):
         selected = self.table.currentRow() >= 0 and bool(self.table.selectedItems())
+        self.nodes_button.setEnabled(selected)
         self.update_button.setEnabled(selected)
         self.delete_button.setEnabled(selected)
 
@@ -166,6 +169,49 @@ class SubscriptionsPage(QWidget):
             return
         title = name.text().strip() or parsed.hostname
         self.perform(lambda client: _create_group(client, title, link))
+
+    def show_nodes(self):
+        item = self.table.item(self.table.currentRow(), 0)
+        if not item:
+            return
+        group_id = item.data(Qt.ItemDataRole.UserRole)
+        options = self.window.routes.client_options()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(item.text())
+        dialog.resize(640, 380)
+        layout = QVBoxLayout(dialog)
+        nodes = QTableWidget(0, 2)
+        nodes.setHorizontalHeaderLabels(['Узел', 'Задержка'])
+        nodes.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        nodes.setColumnWidth(0, 370)
+        layout.addWidget(nodes)
+        note = QLabel()
+        layout.addWidget(note)
+
+        def display(rows):
+            nodes.setRowCount(len(rows))
+            for row, profile in enumerate(rows):
+                nodes.setItem(row, 0, QTableWidgetItem(profile['name']))
+                latency = profile.get('latency_ms', 0)
+                value = f'{latency} мс' if latency > 0 else ('—' if latency == 0 else 'Нет ответа')
+                nodes.setItem(row, 1, QTableWidgetItem(value))
+
+        def fetch(test=False):
+            def run():
+                client = Throne(*options)
+                if test:
+                    client.run('test', 'latency', '--group', str(group_id), '--no-wait')
+                return [p for p in client.profiles() if p['group'] == group_id]
+
+            if self.window.run_task(run, display, note.setText) and test:
+                note.setText('Проверка запущена в Throne. Обновите результаты через несколько секунд.')
+
+        controls = QHBoxLayout()
+        controls.addWidget(self.window.button('Проверить узлы', lambda: fetch(True)))
+        controls.addWidget(self.window.button('Обновить результаты', lambda: fetch(False)))
+        layout.addLayout(controls)
+        fetch()
+        dialog.exec()
 
     def update_selected(self):
         item = self.table.item(self.table.currentRow(), 0)
