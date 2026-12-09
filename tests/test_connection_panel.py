@@ -57,9 +57,9 @@ def test_home_preferences_roundtrip_and_first_hop_invalidation(tmp_path, monkeyp
     window.task_running = lambda: False
     panel = ConnectionPanel(window)
     panel.update_targets()
-    assert panel.source.currentData() == '10.0.0.1:3128'
-    assert panel.target.currentData() is None and panel.mode.currentData() is True
-    panel.source.setCurrentIndex(1)
+    assert panel.address == '10.0.0.1:3128'
+    assert panel.chain_id is None and panel.mode.currentData() is True
+    panel.set_source(address)
     panel.mode.setCurrentIndex(0)
     hops = []
 
@@ -74,16 +74,15 @@ def test_home_preferences_roundtrip_and_first_hop_invalidation(tmp_path, monkeyp
     window.settings = QSettings(window.settings.fileName(), QSettings.Format.IniFormat)
     reopened = ConnectionPanel(window)
     reopened.update_targets()
-    assert reopened.source.currentData() == address
-    assert reopened.target.currentData() == 42 and reopened.mode.currentData() is False
-    reopened.source.setCurrentIndex(0)
-    assert reopened.target.currentData() is None
-    reopened.source.setCurrentIndex(1)
-    assert reopened.target.count() == 1
+    assert reopened.address == address
+    assert reopened.chain_id == 42 and reopened.mode.currentData() is False
+    reopened.set_source('10.0.0.1:3128')
+    assert reopened.chain_id is None
+    reopened.set_source(address)
+    assert reopened.chain_id is None
     reopened.choose_chain()
     window.results.clear()
     reopened.update_targets()
-    assert reopened.source.currentData() == '10.0.0.1:3128'
-    assert reopened.target.currentData() is None
-    assert not window.settings.contains('connection/chain_id')
+    assert reopened.address == address
+    assert reopened.chain_id == 42
     window.close()

@@ -1,12 +1,13 @@
 """Home controls for the local Throne instance."""
 import json
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
-from qfluentwidgets import PrimaryPushButton, PushButton as QPushButton
+from qfluentwidgets import FluentIcon, PrimaryPushButton, PushButton as QPushButton, Theme
 from netscan.appearance import ChoiceBox as QComboBox
 
 from netscan.chain_checks import show_chain_dialog
+from netscan.source_ui import CLASSIC, SourceDialog
 from netscan.core import test_proxy
 from netscan.throne import GROUP, Throne, ThroneError
 
@@ -66,93 +67,133 @@ class ConnectionPanel(QFrame):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.setObjectName('connectionPanel')
-        box = QVBoxLayout(self)
-        self.source = QComboBox()
-        self.target = QComboBox()
-        self.target.addItem('Без VPN', None)
+        self.address = window.settings.value('connection/hop', CLASSIC)
+        self.chain_id = None
         self.mode = QComboBox()
         self.mode.addItem('Системный прокси', False)
         self.mode.addItem('TUN', True)
         self.mode.setCurrentIndex(int(window.settings.value('connection/tun', True, type=bool)))
         self.mode.currentIndexChanged.connect(
             lambda: window.settings.setValue('connection/tun', self.mode.currentData()))
-        self.choose = QPushButton('Выбрать VPN…')
+
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(12)
+        source_box, first = self.step('Источник интернета', FluentIcon.WIFI)
+        box.addWidget(source_box, 1)
+        self.source_label = QLabel()
+        self.source_label.setObjectName('serverAddress')
+        self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        first.addWidget(self.source_label)
+        first.addStretch(1)
+        source_actions = QHBoxLayout()
+        self.source_hint = QLabel()
+        self.source_hint.setObjectName('muted')
+        source_actions.addWidget(self.source_hint, 1)
+        change = QPushButton('Сменить источник')
+        change.clicked.connect(self.choose_source)
+        source_actions.addWidget(change)
+        first.addLayout(source_actions)
+
+        vpn_box, second = self.step('VPN', FluentIcon.VPN)
+        box.addWidget(vpn_box, 1)
+        self.vpn_label = QLabel()
+        self.vpn_label.setWordWrap(True)
+        self.vpn_label.setObjectName('vpnName')
+        second.addWidget(self.vpn_label)
+        second.addStretch(1)
+        vpn_actions = QHBoxLayout()
+        self.vpn_hint = QLabel()
+        self.vpn_hint.setWordWrap(True)
+        self.vpn_hint.setObjectName('muted')
+        vpn_actions.addWidget(self.vpn_hint, 1)
+        self.remove_vpn = QPushButton('Убрать VPN')
+        self.remove_vpn.clicked.connect(self.clear_chain)
+        vpn_actions.addWidget(self.remove_vpn)
+        self.choose = QPushButton('Добавить VPN')
         self.choose.clicked.connect(self.choose_chain)
-        first = QHBoxLayout()
-        first_label = QLabel('Первый сервер')
-        first_label.setFixedWidth(135)
-        first.addWidget(first_label)
-        first.addWidget(self.source, 1)
-        box.addLayout(first)
-        second = QHBoxLayout()
-        second_label = QLabel('VPN поверх него')
-        second_label.setFixedWidth(135)
-        second.addWidget(second_label)
-        second.addWidget(self.target, 1)
-        second.addWidget(self.choose)
-        box.addLayout(second)
-        self.status = QLabel('Выберите подключение')
+        vpn_actions.addWidget(self.choose)
+        second.addLayout(vpn_actions)
+        self.options_row = QHBoxLayout()
+        box.addLayout(self.options_row)
+
+        footer = QVBoxLayout()
+        footer.setContentsMargins(0, 8, 0, 0)
+        self.status = QLabel('Готово к подключению')
+        self.status.setObjectName('muted')
         self.status.setWordWrap(True)
-        box.addWidget(self.status)
+        footer.addWidget(self.status)
         actions = QHBoxLayout()
-        self.enable = PrimaryPushButton('Включить интернет')
-        self.enable.setObjectName('primary')
-        self.enable.setMinimumHeight(52)
+        self.enable = PrimaryPushButton(FluentIcon.POWER_BUTTON, 'Включить интернет')
+        self.enable.setMinimumHeight(48)
         self.enable.clicked.connect(self.connect_selected)
         self.reset = QPushButton('Вернуть обычный режим')
-        self.reset.setMinimumHeight(38)
+        self.reset.setMinimumHeight(48)
         self.reset.clicked.connect(self.restore_original)
-        self.reset.setEnabled(window.settings.contains('connection/original'))
+        self.reset.setVisible(window.settings.contains('connection/original'))
         actions.addWidget(self.enable, 2)
         actions.addWidget(self.reset, 1)
-        box.addLayout(actions)
-        self.source.addItem('Классический · 10.0.0.1:3128', '10.0.0.1:3128')
-        self.source.currentIndexChanged.connect(self.hop_changed)
-        self.target.currentIndexChanged.connect(self.node_changed)
+        footer.addLayout(actions)
+        box.addLayout(footer)
+        self.update_targets()
+
+    def step(self, title, icon):
+        card = QFrame()
+        card.setObjectName('connectionStep')
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 16, 24, 16)
+        layout.setSpacing(5)
+        header = QHBoxLayout()
+        mark = QLabel()
+        mark.setPixmap(icon.icon(Theme.DARK).pixmap(22, 22))
+        header.addWidget(mark)
+        heading = QLabel(title)
+        heading.setObjectName('stepHeading')
+        header.addWidget(heading, 1)
+        layout.addLayout(header)
+        layout.addStretch(1)
+        return card, layout
+
+    def choose_source(self):
+        dialog = SourceDialog(self.window, self.address)
+        accepted = dialog.exec()
+        address, add_vpn = dialog.address, dialog.add_vpn
+        if not dialog.worker:
+            dialog.deleteLater()
+        if accepted and address:
+            self.set_source(address)
+            if add_vpn:
+                self.choose_chain()
+            else:
+                self.clear_chain()
+
+    def set_source(self, address):
+        if address != self.address:
+            self.address = address
+            self.window.settings.setValue('connection/hop', address)
+            self.clear_chain()
+        self.update_targets()
 
     def update_targets(self):
-        classic = '10.0.0.1:3128'
-        saved = self.window.settings.value('connection/hop', classic)
-        addresses = dict.fromkeys(r.address for r in self.window.results if r.working)
-        self.source.blockSignals(True)
-        self.source.clear()
-        self.source.addItem('Классический · ' + classic, classic)
-        for address in addresses:
-            if address != classic:
-                self.source.addItem(address, address)
-        index = self.source.findData(saved)
-        self.source.setCurrentIndex(max(0, index))
-        self.source.blockSignals(False)
-        if index < 0:
-            self.hop_changed()
-        elif self.target.count() == 1 and self.window.settings.contains('connection/chain_id'):
-            self.set_chain(self.window.settings.value('connection/chain_id', type=int),
-                           self.window.settings.value('connection/chain_name', 'VPN'))
-
-    def hop_changed(self):
-        self.window.settings.setValue('connection/hop', self.source.currentData())
-        self.clear_chain()
-
-    def node_changed(self):
-        if self.target.currentData() is None:
-            self.clear_chain()
+        settings = self.window.settings
+        self.chain_id = settings.value('connection/chain_id', type=int) if settings.contains('connection/chain_id') else None
+        self.source_label.setText(self.address)
+        self.source_hint.setText('Классический академический прокси' if self.address == CLASSIC else 'Выбранный HTTP-прокси')
+        self.vpn_label.setText(settings.value('connection/chain_name', 'Без VPN') if self.chain_id is not None else 'Без VPN')
+        self.vpn_hint.setText('Трафик пойдёт через источник и выбранный VPN.' if self.chain_id is not None
+                              else 'По желанию. Можно подключиться только через источник.')
+        self.choose.setText('Сменить VPN' if self.chain_id is not None else 'Добавить VPN в цепочку')
+        self.remove_vpn.setVisible(self.chain_id is not None)
 
     def clear_chain(self):
         self.window.settings.remove('connection/chain_id')
         self.window.settings.remove('connection/chain_name')
-        self.target.blockSignals(True)
-        self.target.setCurrentIndex(0)
-        if self.target.count() > 1:
-            self.target.removeItem(1)
-        self.target.blockSignals(False)
+        self.update_targets()
 
     def set_chain(self, profile_id, name):
-        self.clear_chain()
-        self.target.addItem(name, profile_id)
-        self.target.setCurrentIndex(1)
         self.window.settings.setValue('connection/chain_id', profile_id)
         self.window.settings.setValue('connection/chain_name', name)
+        self.update_targets()
 
     def refresh(self):
         self.update_targets()
@@ -169,7 +210,7 @@ class ConnectionPanel(QFrame):
             reply, groups = value
             chain_groups = {g['id'] for g in groups if g['name'] == 'NetScan — цепочки'
                             and not g.get('subscription') and not g.get('archived')}
-            selected = self.target.currentData()
+            selected = self.chain_id
             if selected is not None and not any(p['id'] == selected and p['group'] in chain_groups
                                                 for p in reply[1]):
                 self.clear_chain()
@@ -185,18 +226,18 @@ class ConnectionPanel(QFrame):
         if self.window.task_running():
             self.status.setText('Дождитесь завершения текущей операции.')
             return None
-        selected = show_chain_dialog(self.window, None, self, first_hop=self.source.currentData())
+        selected = show_chain_dialog(self.window, None, self, first_hop=self.address)
         if selected:
             self.set_chain(*selected)
         return selected
 
     def failed(self, message):
-        self.reset.setEnabled(self.window.settings.contains('connection/original'))
+        self.reset.setVisible(self.window.settings.contains('connection/original'))
         self.status.setText(message)
 
     def connect_selected(self):
-        address = self.source.currentData()
-        target = self.target.currentData()
+        address = self.address
+        target = self.chain_id
         options = self.window.routes.client_options()
         probe = self.window.options()
         credentials = self.window.include_credentials.isChecked()
@@ -247,7 +288,7 @@ class ConnectionPanel(QFrame):
             return status['profile']['name']
 
         def done(name):
-            self.reset.setEnabled(True)
+            self.reset.setVisible(True)
             self.status.setText(f'Подключено • {name}')
 
         if self.window.run_task(run, done, self.failed):
@@ -272,7 +313,7 @@ class ConnectionPanel(QFrame):
             self.window.routes.snapshot_received(value)
             self.window.settings.remove('connection/original')
             self.window.settings.sync()
-            self.reset.setEnabled(False)
+            self.reset.setVisible(False)
             self.status.setText('Обычный режим восстановлен')
 
         if self.window.run_task(run, done, self.failed):

@@ -277,3 +277,24 @@ def test_chain_picker_filters_nodes_by_subscription_and_name(window, monkeypatch
     picker.search.setText('unknown')
     assert not picker.start.isEnabled()
     picker.close()
+
+
+def test_source_wizard_accepts_manual_address_while_search_runs(window, monkeypatch):
+    from netscan.source_ui import CLASSIC, SourceDialog
+
+    searched = []
+    monkeypatch.setattr(ui.Worker, 'start', lambda worker: searched.extend(worker.networks))
+    dialog = SourceDialog(window, CLASSIC)
+    dialog.show()
+    APP.processEvents()
+    assert searched == ['10.133.51.0/24']
+    dialog.ip.setText('bad ip')
+    dialog.confirm()
+    assert dialog.pages.currentIndex() == 0 and dialog.error.isVisible()
+    dialog.ip.setText('192.0.2.1')
+    dialog.port.setValue(8111)
+    dialog.confirm()
+    assert dialog.pages.currentIndex() == 1
+    assert dialog.address == '192.0.2.1:8111'
+    dialog.with_vpn()
+    assert dialog.add_vpn and dialog.worker.scanner.stop.is_set()

@@ -79,6 +79,7 @@ class Window(QMainWindow):
         self.resize(1180, 760)
         self.setMinimumSize(1000, 680)
         self.settings = settings if settings is not None else QSettings('NetScan', 'NetScan')
+        self.source_worker = None
         self.worker = None
         self.task = None
         self.task_callbacks = None
@@ -120,7 +121,7 @@ class Window(QMainWindow):
         home_page = QWidget()
         home = QVBoxLayout(home_page)
         home_header = QHBoxLayout()
-        home_header.addWidget(self.heading('Главная'), 1)
+        home_header.addWidget(self.heading('Подключение'), 1)
         home.addLayout(home_header)
         home.setSpacing(16)
         diagnostics = QWidget()
@@ -129,8 +130,7 @@ class Window(QMainWindow):
         diagnostics_title = self.button('Проверка сети', lambda: diagnostics.setVisible(diagnostics.isHidden()))
         diagnostics.hide()
         diagnostics_title.setIcon(FluentIcon.SEARCH.icon(Theme.DARK))
-        home.addWidget(diagnostics_title, alignment=Qt.AlignmentFlag.AlignLeft)
-        home.addWidget(diagnostics)
+        self.quick_diagnostics = diagnostics
         home_controls = QHBoxLayout()
         self.classic = self.button('Проверить классический прокси', self.check_classic)
         self.classic.setToolTip('Одна проверка HTTP-прокси 10.0.0.1:3128')
@@ -148,7 +148,6 @@ class Window(QMainWindow):
         self.home_priority = QLabel()
         self.home_priority.setObjectName('muted')
         diagnostic_layout.addWidget(self.home_priority)
-        home.addStretch()
         self.pages.addWidget(home_page)
 
         scan_page = QWidget(); scan = QVBoxLayout(scan_page); scan.setContentsMargins(0, 0, 0, 0); scan.setSpacing(16)
@@ -172,6 +171,8 @@ class Window(QMainWindow):
         scope_row.addWidget(self.scan_scope, 1)
         scope_row.addWidget(self.scan_all)
         scan.addLayout(scope_row)
+        scan.addWidget(diagnostics_title, alignment=Qt.AlignmentFlag.AlignLeft)
+        scan.addWidget(diagnostics)
         top = QHBoxLayout()
         self.count = QLabel('0 рабочих · 0 найдено'); self.count.setObjectName('counter')
         top.addWidget(self.count, 1)
@@ -316,22 +317,18 @@ class Window(QMainWindow):
         content_layout.addLayout(controls)
         self.nav.currentRowChanged.connect(self.change_page)
         self.connection_panel = ConnectionPanel(self)
-        self.connection_panel.layout().setContentsMargins(22, 18, 22, 20)
-        self.connection_panel.layout().setSpacing(15)
-        profile_title = QLabel('Профиль по умолчанию')
-        profile_title.setObjectName('profileTitle')
-        self.connection_panel.layout().insertWidget(0, profile_title)
         self.connection_panel.mode.setFixedWidth(158)
         self.connection_panel.mode.setToolTip('Способ подключения')
         self.connection_panel.mode.setAccessibleName('Способ подключения')
         home_header.addWidget(self.connection_panel.mode)
-        home.insertWidget(1, self.connection_panel)
+        home.addWidget(self.connection_panel, 1)
         self.ru_switch = RouteSwitch()
         self.ru_switch.setOnText('RU-сервисы напрямую')
         self.ru_switch.setOffText('RU-сервисы напрямую')
         self.ru_switch.setObjectName('routeSwitch')
         self.ru_switch.checkedChanged.connect(self.toggle_home_routes)
-        home.insertWidget(2, self.ru_switch)
+        self.connection_panel.options_row.addWidget(self.ru_switch)
+        self.connection_panel.options_row.addStretch()
         self.nav.setCurrentRow(HOME)
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
             value = self.settings.value(name)
@@ -630,6 +627,17 @@ class Window(QMainWindow):
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
         self.launch(prioritize(networks, priority) if self.scan_all.isChecked() else [priority])
 
+    def source_scan_worker(self, subnet):
+        options = self.options()
+        options.limit = 0
+        worker = Worker(Scanner(options), [subnet])
+        self.source_worker = worker
+        worker.finished.connect(self.source_scan_finished)
+        return worker
+
+    def source_scan_finished(self):
+        self.source_worker = None
+
     def check_classic(self):
         options = self.options()
         options.port = 3128
@@ -663,7 +671,9 @@ class Window(QMainWindow):
         self.quick_result = None
         if quick:
             self.home_result.setText('Проверяем 10.0.0.1:3128…' if quick == 'classic' else 'Ищем первый рабочий прокси…')
-            self.nav.setCurrentRow(HOME)
+            self.nav.setCurrentRow(SCAN)
+            self.scan_tabs.setCurrentIndex(0)
+            self.quick_diagnostics.show()
         else:
             self.results = []
             self.table.setRowCount(0)
@@ -831,6 +841,11 @@ class Window(QMainWindow):
             self.error('Не удалось сохранить файл.')
 
     def closeEvent(self, event):
+        if self.source_worker and self.source_worker.isRunning():
+            self.source_worker.scanner.stop.set()
+            self.source_worker.finished.connect(self.close)
+            event.ignore()
+            return
         if self.worker and self.worker.isRunning():
             self.stop_scan(); event.ignore()
             self.state.setText('Останавливаем поиск. Закройте окно после завершения проверок.')

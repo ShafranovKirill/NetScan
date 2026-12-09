@@ -48,8 +48,11 @@ QListWidget#navigation { background: transparent; border: 0; outline: 0; }
 QListWidget#navigation::item { padding: 10px 12px; margin: 2px 0; border-radius: 6px; color: #b6b7bd; }
 QListWidget#navigation::item:hover { background: #222327; }
 QListWidget#navigation::item:selected { background: #343539; color: #fff; }
-QFrame#connectionPanel { background: #222327; border: 1px solid #37383d; border-radius: 12px; }
-QFrame#connectionPanel QLabel { background: transparent; }
+QFrame#connectionStep { background: #222327; border: 1px solid #37383d; border-radius: 12px; }
+QLabel#stepHeading { font-size: 15px; font-weight: 600; }
+QLabel#serverAddress { font-family: "Noto Sans Mono", monospace; font-size: 31px; font-weight: 600; }
+QLabel#vpnName { font-size: 25px; font-weight: 600; }
+QFrame#connectionStep QLabel { background: transparent; }
 QPushButton#primary { border: 1px solid #dadbe1; background: #cdd0d6; color: #18191c;
     padding: 7px 17px; border-radius: 6px; font-weight: 600; }
 QPushButton#primary:hover { background: #e4e5e9; }
