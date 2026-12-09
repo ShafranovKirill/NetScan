@@ -181,10 +181,12 @@ def test_bad_result_link_reports_status(window, monkeypatch):
 def test_client_export_menu(window):
     add_working(window,'192.0.2.4:3128')
     window.username.setText('test-user');window.password.setText('test-password')
-    actions = {action.text(): action for action in window.share.menu().actions()}
-    actions['Throne — скопировать профили'].trigger()
-    assert APP.clipboard().text().startswith('throne://add/')
-    nekoray = actions['Nekoray — скопировать HTTP-ссылки']
+    called = []
+    window.import_to_throne = lambda apply: called.append(apply)
+    window.share.click()
+    assert called == [True]
+    window.show_neko.setChecked(True)
+    nekoray = window.neko_copy
     nekoray.trigger()
     assert APP.clipboard().text() == 'http://test-user:test-password@192.0.2.4:3128'
     window.include_credentials.setChecked(False)
@@ -230,10 +232,14 @@ def test_mobile_preset_and_manual_override(window):
 
 
 def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
-    monkeypatch.setattr(window.routes, 'refresh', lambda: None)
+    saved = []
+    monkeypatch.setattr('netscan.routes_ui.save_throne_key', saved.append)
+    monkeypatch.setattr(window, 'task_running', lambda: False)
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done((({'version': 'test'}, []), [])))
     APP.clipboard().setText("export THRONE_ADDR='127.0.0.1:19095'\nexport THRONE_KEY='synthetic-key'")
     window.routes.paste_api()
     assert window.routes.client_options() == ('127.0.0.1:19095', 'synthetic-key')
+    assert saved == ['synthetic-key']
     assert 'synthetic-key' not in open(window.settings.fileName(), encoding='utf-8').read()
     APP.clipboard().clear()
 

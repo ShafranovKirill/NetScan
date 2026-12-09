@@ -7,7 +7,7 @@ import os
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QVBoxLayout, QWidget)
+                               QLineEdit, QListWidget, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget)
 
 from netscan.preferences import load_throne_key, save_throne_key
 from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, load_mobile_domains, normalize_domain
@@ -30,17 +30,28 @@ class RoutesPage(QWidget):
         layout.addWidget(window.heading('Маршруты'))
 
         api = QFormLayout()
-        self.address = QLineEdit(self.settings.value('throne/address', ''))
-        self.address.setPlaceholderText('127.0.0.1:9095')
+        guide = QLabel('1. В Throne откройте Settings → Integration Settings → Throne API.\n'
+                       '2. Включите Enable the Throne API, выберите This computer only, нажмите Copy for scripts и затем OK.\n'
+                       '3. Нажмите кнопку ниже. NetScan возьмёт порт и ключ из буфера и сохранит ключ после подключения.')
+        guide.setWordWrap(True)
+        api.addRow(guide)
+        api.addRow(window.button('Вставить из Throne и подключить', self.paste_api))
+        previous = self.settings.value('throne/address', '') or os.environ.get('THRONE_ADDR', '')
+        self.api_port = QSpinBox()
+        self.api_port.setRange(1, 65535)
+        port = previous.rsplit(':', 1)[-1]
+        self.api_port.setValue(int(port) if port.isdecimal() and 0 < int(port) < 65536 else 9095)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText('Ключ из настроек интеграции Throne')
-        api.addRow('Локальный API', self.address)
+        api.addRow('Порт API Throne', self.api_port)
         key_controls = QHBoxLayout()
         key_controls.addWidget(self.key, 1)
-        key_controls.addWidget(window.button('Вставить настройки', self.paste_api))
         key_controls.addWidget(window.button('Запомнить ключ', self.remember_api))
         api.addRow('Ключ API', key_controls)
+        self.api_state = QLabel()
+        self.api_state.setWordWrap(True)
+        api.addRow(window.button('Проверить подключение', self.refresh), self.api_state)
         api_box = QWidget()
         api_box.setLayout(api)
         api_box.hide()
@@ -54,7 +65,7 @@ class RoutesPage(QWidget):
         self.status.setWordWrap(True)
         connection = QHBoxLayout()
         connection.addWidget(self.status, 1)
-        connection.addWidget(window.button('Настройки Throne', lambda: window.nav.setCurrentRow(window.pages.count() - 1)))
+        connection.addWidget(window.button('Настройки Throne', lambda: (window.nav.setCurrentRow(window.pages.count() - 1), api_box.show())))
         connection.addWidget(window.button('Проверить Throne', self.refresh))
         layout.addLayout(connection)
 
@@ -112,7 +123,7 @@ class RoutesPage(QWidget):
         self.timer.start()
 
     def save(self):
-        self.settings.setValue('throne/address', self.address.text().strip())
+        self.settings.setValue('throne/address', f'127.0.0.1:{self.api_port.value()}')
         self.settings.setValue('throne/basic', self.basic.isChecked())
         self.settings.setValue('throne/services', self.selected_services)
         self.settings.setValue('throne/mobile', self.mobile.isChecked())
@@ -129,12 +140,20 @@ class RoutesPage(QWidget):
                 if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
                     value = value[1:-1]
                 values[name] = value
-        if not values.get('THRONE_KEY'):
-            self.status.setText('В Throne API нажмите «Скопировать для скриптов».')
+        if not values.get('THRONE_KEY') or not values.get('THRONE_ADDR'):
+            self.api_state.setText('Нажмите Copy for scripts на вкладке Throne API и повторите вставку.')
             return
-        self.address.setText(values.get('THRONE_ADDR', ''))
+        host, _, port = values['THRONE_ADDR'].rpartition(':')
+        if host not in {'localhost', '127.0.0.1'} or not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+            self.api_state.setText('В Throne выберите This computer only и проверьте порт API.')
+            return
+        if self.window.task_running():
+            self.api_state.setText('Дождитесь окончания текущей операции и повторите подключение.')
+            return
+        self.api_port.setValue(int(port))
         self.key.setText(values['THRONE_KEY'])
-        self.refresh()
+        self.api_state.setText('Проверяем подключение…')
+        self.refresh(remember_key=True)
 
     def remember_api(self):
         key = self.key.text().strip()
@@ -146,7 +165,7 @@ class RoutesPage(QWidget):
         except RuntimeError as exc:
             self.status.setText(str(exc))
             return
-        self.status.setText('Ключ сохранён в системном хранилище паролей.')
+        self.api_state.setText('Ключ сохранён в системном хранилище паролей.')
 
     def client_options(self):
         if not self.checked_keyring:
@@ -155,7 +174,7 @@ class RoutesPage(QWidget):
                     and not (os.environ.get('THRONE_KEY') or os.environ.get('THRONE_KEY_FILE'))):
                 self.key.setText(load_throne_key())
         self.save()
-        return self.address.text().strip(), self.key.text().strip()
+        return f'127.0.0.1:{self.api_port.value()}', self.key.text().strip()
 
     def choose_services(self):
         dialog = QDialog(self)
@@ -231,6 +250,7 @@ class RoutesPage(QWidget):
     def snapshot_received(self, value):
         (status, routes), profiles = value
         self.connected = True
+        self.api_state.setText(f'Подключено к Throne {status.get("version", "")}')
         self.set_outbounds(profiles)
         current = status.get('route') or {}
         self.enabled = any(route['active'] and route['name'] == ROUTE for route in routes)
@@ -241,6 +261,7 @@ class RoutesPage(QWidget):
 
     def failed(self, message):
         self.connected = False
+        self.api_state.setText(message)
         self.status.setText(message)
         self.window.state.setText(message)
         self.window.ru_switch.setChecked(self.applied_basic())
@@ -249,7 +270,7 @@ class RoutesPage(QWidget):
         if self.connected and self.isVisible():
             self.refresh()
 
-    def refresh(self):
+    def refresh(self, *, remember_key=False):
         if self.window.task_running():
             return
         options = self.client_options()
@@ -258,7 +279,17 @@ class RoutesPage(QWidget):
             client = Throne(*options)
             return client.snapshot(), client.profiles()
 
-        self.window.run_task(run, self.snapshot_received, self.failed)
+        def received(value):
+            self.snapshot_received(value)
+            if remember_key:
+                try:
+                    save_throne_key(options[1])
+                except RuntimeError as exc:
+                    self.api_state.setText(f'{self.api_state.text()}. {exc}')
+                else:
+                    self.api_state.setText(f'{self.api_state.text()}. Ключ сохранён.')
+
+        self.window.run_task(run, received, self.failed)
 
     def activate(self):
         try:

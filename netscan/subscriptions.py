@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
                                QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QTableWidget, QToolButton,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from netscan.chain_checks import show_chain_dialog
 from netscan.throne import Throne, ThroneError
 from netscan.preferences import SERVICE, _vault
 
@@ -219,6 +220,8 @@ class SubscriptionsPage(QWidget):
         buttons.addWidget(window.button('Обновить список', self.refresh))
         self.nodes_button = window.button('Узлы', self.show_nodes)
         buttons.addWidget(self.nodes_button)
+        self.chain_button = window.button('Проверить для цепочки', self.choose_chain)
+        buttons.addWidget(self.chain_button)
         self.update_button = QToolButton()
         self.update_button.setText('Обновить через академический прокси')
         self.update_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
@@ -239,6 +242,7 @@ class SubscriptionsPage(QWidget):
 
     def selection_changed(self):
         selected = self.table.currentRow() >= 0 and bool(self.table.selectedItems())
+        self.chain_button.setEnabled(selected)
         self.nodes_button.setEnabled(selected)
         self.update_button.setEnabled(selected)
         self.delete_button.setEnabled(selected)
@@ -317,6 +321,11 @@ class SubscriptionsPage(QWidget):
         else:
             self.perform(lambda client: _create_group(client, title, link))
 
+    def choose_chain(self):
+        item = self.table.item(self.table.currentRow(), 0)
+        if item and not self.window.task_running():
+            show_chain_dialog(self.window, item.data(Qt.ItemDataRole.UserRole), self)
+
     def show_nodes(self):
         item = self.table.item(self.table.currentRow(), 0)
         if not item:
@@ -343,20 +352,14 @@ class SubscriptionsPage(QWidget):
                 value = f'{latency} мс' if latency > 0 else ('—' if latency == 0 else 'Нет ответа')
                 nodes.setItem(row, 1, QTableWidgetItem(value))
 
-        def fetch(test=False):
+        def fetch():
             def run():
                 client = Throne(*options)
-                if test:
-                    client.run('test', 'latency', '--group', str(group_id), '--no-wait')
                 return [p for p in client.profiles() if p['group'] == group_id]
 
-            if self.window.run_task(run, display, note.setText) and test:
-                note.setText('Проверка запущена в Throne. Обновите результаты через несколько секунд.')
+            self.window.run_task(run, display, note.setText)
 
-        controls = QHBoxLayout()
-        controls.addWidget(self.window.button('Проверить узлы', lambda: fetch(True)))
-        controls.addWidget(self.window.button('Обновить результаты', lambda: fetch(False)))
-        layout.addLayout(controls)
+        layout.addWidget(self.window.button('Обновить список узлов', fetch))
         fetch()
         dialog.exec()
 

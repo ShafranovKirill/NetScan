@@ -78,3 +78,7 @@ are outside this version.
 Branch `feat/throne-integration` now includes the Home connection panel, subscription groups and node latency tests, a quick RU route switch and settings reset. The primary subnet is the default scan scope. Include the rest of the saved queue explicitly. Nekoray export is optional under Settings. Connection management uses the user's local Throne API. The first Home connection change saves the previous profile, route and modes for restoration. Existing VPN chains can be selected. TUN privilege is supplied by Throne.
 
 Tested against an isolated Throne 1.4.1 on loopback. Home applied and disabled the RU preset, selected direct mode and restored the previous state. A local subscription fixture verified create, download, update and delete. The user's live TUN and real subscription providers were not exercised. UI and core checks ran offscreen on Linux.
+
+## 2026-12-09 · Throne API onboarding and academic subscriptions
+
+NetScan accepts both lines from Throne's Copy for scripts button, checks the local API and saves the verified key in the OS password vault. The scan results can be added directly to Throne. Managed subscriptions download through the classic academic HTTP proxy. Chain candidates are tested sequentially before saving. Isolated Throne 1.4.1 tests exercised routing and HTTP CONNECT with VLESS. The desktop API answered on port 9095. The classic academic proxy refused connections during the live check, so a real provider refresh through that proxy remains unverified.
