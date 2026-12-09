@@ -141,8 +141,6 @@ class ConnectionPanel(QFrame):
         self.choose.clicked.connect(self.choose_chain)
         vpn_actions.addWidget(self.choose)
         second.addLayout(vpn_actions)
-        self.options_row = QHBoxLayout()
-        box.addLayout(self.options_row)
 
         history = QFrame()
         history.setObjectName('connectionStep')
@@ -159,25 +157,15 @@ class ConnectionPanel(QFrame):
         card.addWidget(self.last_path)
         self.show_last_connection()
         self.live = HomeStatus(self)
-        card.addWidget(self.live)
         box.addWidget(history)
 
         actions = QHBoxLayout()
-        self.enable = PrimaryPushButton(FluentIcon.POWER_BUTTON, 'Включить интернет')
+        self.enable = PrimaryPushButton(FluentIcon.POWER_BUTTON, 'Включить')
         self.enable.setMinimumHeight(46)
         self.enable.clicked.connect(self.connect_selected)
-        self.reset = QPushButton('Вернуться к прежнему подключению')
-        self.reset.setToolTip('Вернуть профиль, маршрутизацию, TUN и системный прокси, сохранённые перед подключением NetScan')
-        self.reset.clicked.connect(self.restore_original)
-        self.reset.setVisible(window.settings.contains('connection/original'))
-        actions.addWidget(self.enable, 2)
-        actions.addWidget(self.reset)
-        box.addLayout(actions)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setObjectName('muted')
-        box.addWidget(self.status)
+        actions.addWidget(self.live, 1)
+        actions.addWidget(self.enable, 1)
+        card.addLayout(actions)
         self.update_targets()
 
     def show_last_connection(self):
@@ -293,7 +281,7 @@ class ConnectionPanel(QFrame):
 
     def choose_chain(self):
         if self.window.task_running():
-            self.status.setText('Дождитесь завершения текущей операции.')
+            self.window.state.setText('Дождитесь завершения текущей операции.')
             return None
         selected = choose_native_chain(self.window, self.address, self)
         if selected:
@@ -301,8 +289,7 @@ class ConnectionPanel(QFrame):
         return selected
 
     def failed(self, message):
-        self.reset.setVisible(self.window.settings.contains('connection/original'))
-        self.status.setText(message)
+        self.window.state.setText(message)
 
     def toggle_vpn(self):
         if self.chain_id is not None:
@@ -311,7 +298,7 @@ class ConnectionPanel(QFrame):
     def connect_selected(self, *, use_vpn=None):
         address = self.address
         if self.window.task_running():
-            self.status.setText('Дождитесь завершения текущей операции.')
+            self.window.state.setText('Дождитесь завершения текущей операции.')
             return
         if use_vpn is None:
             use_vpn = self.window.settings.value('connection/use_vpn', True, type=bool)
@@ -396,16 +383,14 @@ class ConnectionPanel(QFrame):
             self.window.settings.setValue('connection/use_vpn', use_vpn)
             self.update_targets()
             self.live.refresh()
-            name = profile['name']
             mode = 'TUN' if tun else 'Системный прокси'
             stamp = QDateTime.currentDateTime().toString('dd.MM.yyyy HH:mm')
             self.window.settings.setValue('connection/last_summary', f'{path}  ·  {mode}  ·  {stamp}')
             self.show_last_connection()
-            self.reset.setVisible(True)
-            self.status.setText(f'Подключено • {name}')
+            self.window.state.clear()
 
         if self.window.run_task(run, done, self.failed):
-            self.status.setText('Подключаем…')
+            self.window.state.setText('Подключаем…')
 
     def restore_original(self):
         saved = self.window.settings.value('connection/original', '')
@@ -426,11 +411,10 @@ class ConnectionPanel(QFrame):
             self.window.routes.snapshot_received(value)
             self.window.settings.remove('connection/original')
             self.window.settings.sync()
-            self.reset.setVisible(False)
             self.active_id = (value[0][0].get('profile') or {}).get('id')
             self.update_targets()
             self.live.refresh()
-            self.status.setText('Предыдущие настройки Throne восстановлены')
+            self.window.state.setText('Предыдущие настройки Throne восстановлены')
 
         if self.window.run_task(run, done, self.failed):
-            self.status.setText('Восстанавливаем подключение…')
+            self.window.state.setText('Восстанавливаем подключение…')

@@ -184,7 +184,7 @@ def test_client_export_menu(window):
     add_working(window,'192.0.2.4:3128')
     window.username.setText('test-user');window.password.setText('test-password')
     called = []
-    window.import_to_throne = lambda apply: called.append(apply)
+    window.import_to_throne = lambda: called.append(True)
     window.share.click()
     assert called == [True]
     window.show_neko.setChecked(True)

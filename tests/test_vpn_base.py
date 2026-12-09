@@ -71,7 +71,7 @@ def test_immediate_selection_from_another_group_without_check(setup):
 def test_choose_while_group_check_is_active(setup, monkeypatch):
     dialog, calls, run_next = setup
     checked = []
-    monkeypatch.setattr(chain_checks, 'check_xray_node', lambda *args: checked.append(args[2]), raising=False)
+    monkeypatch.setattr(chain_checks, 'check_xray_nodes', lambda *args: checked.append(args[2]), raising=False)
     dialog.check.click()
     dialog.list.setCurrentItem(dialog.list.topLevelItem(1))
     assert dialog.select.isEnabled()
@@ -86,10 +86,11 @@ def test_choose_while_group_check_is_active(setup, monkeypatch):
 def test_optional_group_check_records_each_result(setup, monkeypatch):
     dialog, _, run_next = setup
     order = []
-    def check(client, hop, node, stop):
-        order.append(node)
-        return '45 мс' if node == 21 else ''
-    monkeypatch.setattr(chain_checks, 'check_xray_node', check, raising=False)
+    def check(client, hop, nodes, stop, report):
+        order.extend(nodes)
+        for node in nodes:
+            report(node, '45 мс' if node == 21 else 'Таймаут', node == 21)
+    monkeypatch.setattr(chain_checks, 'check_xray_nodes', check, raising=False)
     dialog.check.click()
     run_next()
     assert order == [21, 22]
@@ -99,3 +100,46 @@ def test_optional_group_check_records_each_result(setup, monkeypatch):
     dialog.tabs.setCurrentIndex(1)
     dialog.tabs.setCurrentIndex(0)
     assert dialog.rows[21].toolTip(2) == '45 мс'
+
+
+def test_check_selected_server_only(setup, monkeypatch):
+    dialog, _, run_next = setup
+    tested = []
+    def check(client, hop, nodes, stop, report):
+        tested.extend(nodes)
+        report(nodes[0], '32 мс', True)
+    monkeypatch.setattr(chain_checks, 'check_xray_nodes', check, raising=False)
+    dialog.list.setCurrentItem(dialog.rows[22])
+    dialog.check_one.click()
+    run_next()
+    assert tested == [22]
+    assert dialog.rows[22].text(2) == 'Доступен'
+    assert dialog.rows[21].text(2) == 'Не проверен'
+
+
+def test_reopen_restores_chosen_subscription_and_server(setup):
+    dialog, _, run_next = setup
+    dialog.list.setCurrentItem(dialog.rows[22])
+    dialog.select.click()
+    run_next()
+    reopened = native_picker.VpnPicker(dialog.window, dialog.source, dialog.window)
+    reopened.show()
+    APP.processEvents()
+    run_next()
+    assert reopened.tabs.currentIndex() == 0
+    assert reopened.list.currentItem() is reopened.rows[22]
+    reopened.close()
+
+
+def test_reopen_restores_other_group(setup):
+    dialog, _, run_next = setup
+    dialog.tabs.setCurrentIndex(1)
+    dialog.select.click()
+    run_next()
+    reopened = native_picker.VpnPicker(dialog.window, dialog.source, dialog.window)
+    reopened.show()
+    APP.processEvents()
+    run_next()
+    assert reopened.tabs.currentIndex() == 1
+    assert reopened.list.currentItem() is reopened.rows[11]
+    reopened.close()

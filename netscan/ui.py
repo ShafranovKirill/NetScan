@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel,
     QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QTabWidget, QStackedWidget, QFrame, QMenu, QComboBox, QScrollArea)
 from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinBox, FluentIcon,
                             LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
-from netscan.appearance import RouteSwitch, apply_theme
+from netscan.appearance import apply_theme
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS,
                           proxy_download_speed)
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
@@ -190,7 +190,7 @@ class Window(QMainWindow):
         scan.addWidget(self.table, 1)
         self.empty = QLabel('Список пуст. Добавьте подсети и начните поиск.'); self.empty.setObjectName('muted'); scan.addWidget(self.empty)
         sharing = QHBoxLayout()
-        self.share = self.button('Добавить в Throne', lambda: self.import_to_throne(self.apply_on_import.isChecked()))
+        self.share = self.button('Добавить в Throne', lambda: self.import_to_throne())
         self.share.setObjectName('primary')
         sharing.addWidget(self.share)
         self.recheck = self.button('Перепроверить', self.retest); sharing.addWidget(self.recheck)
@@ -210,9 +210,6 @@ class Window(QMainWindow):
         self.include_credentials = QCheckBox('С логином и паролем'); self.include_credentials.setChecked(True)
         self.include_credentials.setToolTip('Используются текущие логин и пароль из «Параметров», включая сохранённые результаты. Оба формата включают эти данные при включённой галочке. Base64 не скрывает пароль. Передавайте их только нужному приложению.')
         share_options.addWidget(self.include_credentials)
-        self.apply_on_import = QCheckBox('Применить маршруты NetScan')
-        self.apply_on_import.setChecked(True)
-        share_options.addWidget(self.apply_on_import)
         share_options.addStretch()
         scan.addLayout(share_options)
         self.scan_tabs.addTab(scan_page, 'Результаты')
@@ -322,13 +319,6 @@ class Window(QMainWindow):
         self.connection_panel.mode.setAccessibleName('Способ подключения')
         home_header.addWidget(self.connection_panel.mode)
         home.addWidget(self.connection_panel, 1)
-        self.ru_switch = RouteSwitch()
-        self.ru_switch.setOnText('Общий маршрут Throne')
-        self.ru_switch.setOffText('Общий маршрут Throne')
-        self.ru_switch.setObjectName('routeSwitch')
-        self.ru_switch.checkedChanged.connect(self.toggle_home_routes)
-        self.connection_panel.options_row.addWidget(self.ru_switch)
-        self.connection_panel.options_row.addStretch()
         self.nav.setCurrentRow(HOME)
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
             value = self.settings.value(name)
@@ -369,16 +359,6 @@ class Window(QMainWindow):
         if not self.startup_checked and os.environ.get('NETSCAN_SMOKE_TEST') != '1':
             self.startup_checked = True
             QTimer.singleShot(0, self.throne_page.startup)
-
-    def toggle_home_routes(self, checked):
-        self.ru_switch.setChecked(self.routes.enabled)
-        if self.task_running():
-            self.state.setText('Дождитесь завершения текущей операции.')
-            return
-        if checked:
-            self.routes.activate()
-        else:
-            self.routes.deactivate()
 
     def set_nekoray(self, visible):
         self.neko_copy.setVisible(visible)
@@ -469,42 +449,19 @@ class Window(QMainWindow):
             self.table.item(row, 8).setText('—')
             self.state.setText(f'Замеряем скорость {address}…')
 
-    def import_to_throne(self, apply_routes):
+    def import_to_throne(self):
         results = self.selected_results(working_only=True)
         if not results:
             self.state.setText('Выберите рабочие прокси для импорта в Throne.')
             return
-        try:
-            policy = self.routes.policy() if apply_routes else {}
-        except (RuntimeError, ValueError) as exc:
-            self.state.setText(str(exc))
-            return
-        apply_policy = self.routes.policy_applier(policy) if policy else None
         credentials = (self.username.text(), self.password.text()) if self.include_credentials.isChecked() else ('', '')
         options = self.routes.client_options()
-        previous = self.settings.value('throne/previous', -1, type=int)
-
         def run():
             client = Throne(*options)
             added, failed = client.import_proxies(results, *credentials)
-            note = f'Импортировано в Throne: {added} • ошибок: {failed}'
-            try:
-                if policy:
-                    snapshot = apply_policy(client, previous, self.throne_previous.emit)
-                    note += ' • маршруты включены'
-                else:
-                    snapshot = client.snapshot()
-                return note, (snapshot, client.profiles())
-            except ThroneError as exc:
-                return f'{note} • {exc}', None
+            return f'Импортировано в Throne: {added} • ошибок: {failed}'
 
-        def done(value):
-            note, snapshot = value
-            self.state.setText(note)
-            if snapshot:
-                self.routes.snapshot_received(snapshot)
-
-        if self.run_task(run, done, self.state.setText):
+        if self.run_task(run, self.state.setText, self.state.setText):
             self.state.setText('Импортируем профили в Throne…')
 
     def heading(self, text):

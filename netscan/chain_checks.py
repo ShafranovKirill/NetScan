@@ -141,29 +141,41 @@ def check_exit(client, profile_id, stop):
     return f'Доступен · {latency} мс' if isinstance(latency, int) and latency > 0 else ''
 
 
+def source_hop(client, profiles, source_id):
+    source = profiles.get(source_id)
+    if not source or source['type'] != 'http':
+        raise ThroneError('Выберите HTTP-профиль для источника интернета.')
+    config = client.request('GET', f'profiles/{source_id}/config')['outbound']
+    try:
+        only_keys(config, 'type tag server server_port username password')
+        hop = {'address': config['server'], 'port': config['server_port']}
+        if config.get('username'):
+            hop['users'] = [{'user': config['username'], 'pass': config.get('password', '')}]
+        return hop
+    except (ValueError, KeyError, TypeError):
+        raise ThroneError('Параметры HTTP-источника не поддерживаются в Xray.') from None
+
+
+def xray_node_payload(client, source, node, hop):
+    if not node or node['type'] not in XRAY_NODE_TYPES or node['id'] == source['id']:
+        raise ThroneError('Этот профиль VPN нельзя собрать в Xray.')
+    config = client.request('GET', f'profiles/{node["id"]}/config')['outbound']
+    name = f'{node["name"]} через {source["address"]}'
+    try:
+        return build_payload(config, hop, name), name
+    except Unsupported as exc:
+        raise ThroneError(str(exc)) from None
+    except (ValueError, KeyError, TypeError):
+        raise ThroneError('Параметры профиля не поддерживаются в Xray.') from None
+
+
 def create_xray_profile(client, source_id, node_id, stop):
     """Save a two-hop profile without running a connectivity probe."""
     if stop.is_set():
         raise ThroneError('Создание отменено.')
     profiles = {p['id']: p for p in client.profiles()}
-    source, node = profiles.get(source_id), profiles.get(node_id)
-    if not source or source['type'] != 'http' or source_id == node_id:
-        raise ThroneError('Выберите отдельный HTTP-профиль для источника интернета.')
-    if not node or node['type'] not in XRAY_NODE_TYPES:
-        raise ThroneError('Этот профиль VPN нельзя собрать в Xray.')
-    source_cfg = client.request('GET', f'profiles/{source_id}/config')['outbound']
-    node_cfg = client.request('GET', f'profiles/{node_id}/config')['outbound']
-    name = f'{node["name"]} через {source["address"]}'
-    try:
-        only_keys(source_cfg, 'type tag server server_port username password')
-        hop = {'address': source_cfg['server'], 'port': source_cfg['server_port']}
-        if source_cfg.get('username'):
-            hop['users'] = [{'user': source_cfg['username'], 'pass': source_cfg.get('password', '')}]
-        payload = build_payload(node_cfg, hop, name)
-    except Unsupported as exc:
-        raise ThroneError(str(exc)) from None
-    except (ValueError, KeyError, TypeError):
-        raise ThroneError('Параметры профиля не поддерживаются в Xray.') from None
+    hop = source_hop(client, profiles, source_id)
+    payload, name = xray_node_payload(client, profiles[source_id], profiles.get(node_id), hop)
 
     groups = client.request('GET', 'groups')['groups']
     group_name = 'NetScan — цепочки'
@@ -187,13 +199,76 @@ def remove_test_profile(client, profile_id):
     client.request('DELETE', 'profiles', {'profiles': [profile_id]})
 
 
-def check_xray_node(client, source_id, node_id, stop):
-    """Check a disposable copy of the complete two-hop VPN path."""
-    profile_id, _ = create_xray_profile(client, source_id, node_id, stop)
-    try:
-        return check_exit(client, profile_id, stop)
-    finally:
-        remove_test_profile(client, profile_id)
+def latency_results(client, ids, stop):
+    job = client.request('POST', 'tests', {'profiles': ids, 'kind': 'latency', 'wait': False})
+    path = f'tests/{job["id"]}'
+    deadline = time.monotonic() + 60
+    while job['state'] == 'running':
+        if stop.wait(.2) or time.monotonic() >= deadline:
+            client.request('DELETE', path)
+            if stop.is_set():
+                return {}
+            raise ThroneError('Истекло время проверки серверов.')
+        job = client.request('GET', path)
+    if job['state'] != 'done' and not stop.is_set():
+        raise ThroneError('Throne остановил проверку серверов.')
+    return {row['id']: row.get('latency_ms') for row in job.get('results', [])}
+
+
+def check_xray_nodes(client, source_id, ids, stop, on_result):
+    """Run bounded URL-latency batches through both hops using Throne's test runner."""
+    ids = list(dict.fromkeys(ids))
+    if not ids or stop.is_set():
+        return
+    profiles = {p['id']: p for p in client.profiles()}
+    hop = source_hop(client, profiles, source_id)
+    batch_size = 6
+    for start in range(0, len(ids), batch_size):
+        if stop.is_set():
+            return
+        group = client.request('POST', 'groups', {'name': f'NetScan — проверка {uuid4().hex[:8]}'})['group']['id']
+        imported = []
+        try:
+            configs, labels = [], {}
+            for node_id in ids[start:start + batch_size]:
+                if stop.is_set():
+                    return
+                try:
+                    payload, _ = xray_node_payload(client, profiles[source_id], profiles.get(node_id), hop)
+                except ThroneError as exc:
+                    on_result(node_id, str(exc), False)
+                    continue
+                config, = json.loads(payload)
+                label = f'NetScan #{node_id}'
+                config['remarks'] = label
+                configs.append(config)
+                labels[label] = node_id
+            if not configs or stop.is_set():
+                continue
+            reply = client.run('import', '--group', str(group), '-', data=json.dumps(configs))
+            imported = reply.get('profile_ids', [])
+            temporary = {p['id']: labels[p['name']] for p in client.profiles()
+                         if p['group'] == group and p['id'] in imported and p['name'] in labels}
+            for missing in set(labels.values()) - set(temporary.values()):
+                on_result(missing, 'Throne не принял конфигурацию цепочки.', False)
+            if not temporary or stop.is_set():
+                continue
+            results = latency_results(client, list(temporary), stop)
+            for profile_id, node_id in temporary.items():
+                if stop.is_set():
+                    return
+                latency = results.get(profile_id)
+                success = isinstance(latency, int) and latency > 0
+                on_result(node_id, f'{latency} мс' if success else 'Выход в интернет не подтверждён', success)
+        finally:
+            active = client.request('GET', 'status').get('profile') or {}
+            if active.get('group') == group:
+                raise ThroneError('Временная группа стала активной в Throne. После отключения удалите её вручную.')
+            client.request('DELETE', f'groups/{group}')
+            ledger = client.owned.settings
+            ledger.remove(f'groups/{group}')
+            for profile_id in imported:
+                ledger.remove(f'profiles/{profile_id}')
 
 
 def group_catalog(client, group_id):

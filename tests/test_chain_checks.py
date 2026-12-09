@@ -62,8 +62,7 @@ def test_unavailable_ip_service_falls_back_to_test_url_on_same_profile():
     assert client.kinds == ['ip', 'latency']
 
 
-@pytest.mark.parametrize('failed', [False, True])
-def test_ready_xray_saves_without_testing_and_check_cleans_up(monkeypatch, failed):
+def test_ready_xray_saves_without_testing():
     import threading
     from netscan import chain_checks as checks
 
@@ -98,14 +97,61 @@ def test_ready_xray_saves_without_testing_and_check_cleans_up(monkeypatch, faile
     api = API()
     assert checks.create_xray_profile(api, 8, 9, threading.Event()) == (11, 'VPN через 192.0.2.1:3128')
     assert not api.deleted
-    def probe(*args):
-        if failed:
-            raise checks.ThroneError('Ошибка проверки')
-        return '192.0.2.2'
-    monkeypatch.setattr(checks, 'check_exit', probe)
-    if failed:
-        with pytest.raises(checks.ThroneError, match='Ошибка проверки'):
-            checks.check_xray_node(api, 8, 9, threading.Event())
+
+@pytest.mark.parametrize('cancel', [False, True])
+def test_latency_batches_use_one_import_and_one_job_per_six_nodes(monkeypatch, cancel):
+    import threading
+    from types import SimpleNamespace
+    from netscan import chain_checks as checks
+
+    stop = threading.Event()
+    calls, batches, cleaned, outcomes = [], [], [], []
+    ids = list(range(21, 29))
+    existing = [dict(id=8, group=1, type='http', address='192.0.2.1:3128')] + [
+        dict(id=i, group=2, type='xrayvless', name='VPN') for i in ids]
+    temp = []
+
+    class API:
+        owned = SimpleNamespace(settings=SimpleNamespace(remove=lambda key: None))
+        def profiles(self):
+            return existing + temp
+        def request(self, method, path, body=None):
+            calls.append((method, path))
+            if path == 'profiles/8/config':
+                return {'outbound': {'type': 'http', 'server': '192.0.2.1', 'server_port': 3128}}
+            if path.endswith('/config'):
+                return {'outbound': {'protocol': 'vless', 'settings': {'address': 'vpn.example'}}}
+            if path == 'groups':
+                return {'group': {'id': 42}}
+            if path == 'tests':
+                assert body['kind'] == 'latency' and body['wait'] is False
+                batch = body['profiles']
+                batches.append(batch)
+                if cancel:
+                    stop.set()
+                    return dict(id=19,state='running')
+                return dict(id=19, state='done', results=[
+                    dict(id=i, latency_ms=35 if i%2 else -1) for i in reversed(batch)])
+            if path == 'tests/19':
+                assert method == 'DELETE'
+                return dict(id=19,state='cancelled')
+            if path == 'status':
+                return {}
+            assert method == 'DELETE' and path == 'groups/42'
+            cleaned.append(len(temp))
+            temp.clear()
+        def run(self, *args, data):
+            assert args == ('import', '--group', '42', '-')
+            for cfg in json.loads(data):
+                temp.append(dict(id=100+int(cfg['remarks'].split('#')[1]), group=42, name=cfg['remarks']))
+            return {'imported': len(temp), 'profile_ids': [p['id'] for p in reversed(temp)]}
+
+    checks.check_xray_nodes(API(), 8, ids, stop, lambda *row: outcomes.append(row))
+    assert cleaned == ([6] if cancel else [6, 2])
+    assert len(batches) == len(cleaned)
+    assert not temp
+    assert calls.count(('GET','profiles/8/config')) == 1
+    if cancel:
+        assert ('DELETE','tests/19') in calls and not outcomes
     else:
-        assert checks.check_xray_node(api, 8, 9, threading.Event()) == '192.0.2.2'
-    assert api.deleted == [11]
+        assert {ident: ok for ident, _, ok in outcomes} == {i: bool(i%2) for i in ids}

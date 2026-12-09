@@ -66,7 +66,8 @@ class HomeStatus(QWidget):
         self.busy = False
         self.again = False
         self.stop = threading.Event()
-        self.label = QLabel('Состояние подключения пока неизвестно')
+        self.label = QLabel()
+        self.label.hide()
         self.label.setWordWrap(True)
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.speed = PushButton('Проверить скорость')
@@ -100,7 +101,7 @@ class HomeStatus(QWidget):
         self.busy = True
         self.speed.setEnabled(False)
         if speed:
-            self.label.setText('Измеряем скорость текущего подключения…')
+            self.speed.setText('Измеряем…')
         else:
             self.panel.source_hint.setText('Проверяем доступность источника…')
 
@@ -110,14 +111,15 @@ class HomeStatus(QWidget):
             measurable = False
             active_id = None
             try:
-                host, port = address.rsplit(':', 1)
-                options.port = int(port)
-                result = test_proxy(host, host, options, self.stop)
-                if self.stop.is_set():
-                    return
-                source = 'Доступен' if result and 'OK' in (result.google, result.example) else 'Доступ не подтверждён'
-                if result and result.auth in ('Требуется', 'Не принята'):
-                    source = 'Требуется авторизация'
+                if not speed:
+                    host, port = address.rsplit(':', 1)
+                    options.port = int(port)
+                    result = test_proxy(host, host, options, self.stop)
+                    if self.stop.is_set():
+                        return
+                    source = 'Доступен' if result and 'OK' in (result.google, result.example) else 'Доступ не подтверждён'
+                    if result and result.auth in ('Требуется', 'Не принята'):
+                        source = 'Требуется авторизация'
                 client = Throne(*api)
                 if source == 'Требуется авторизация':
                     chains = client.native_chains(address, native_id) if native_id is not None else []
@@ -168,7 +170,7 @@ class HomeStatus(QWidget):
                 if measurable:
                     message += '\n' + ('Замер скорости не удался' if speed else 'Доступ в интернет не подтверждён')
             finally:
-                self.completed.emit(serial, (source, message, measurable, active_id))
+                self.completed.emit(serial, (source, message, measurable, active_id, speed))
 
         QThreadPool.globalInstance().start(work)
 
@@ -178,10 +180,15 @@ class HomeStatus(QWidget):
             self.again = False
             self.refresh()
         elif serial == self.serial:
-            source, message, measurable, active_id = value
+            source, message, measurable, active_id, measured = value
             if self.panel.active_id != active_id:
                 self.panel.active_id = active_id
                 self.panel.update_targets()
-            self.panel.source_hint.setText(source or 'Доступность неизвестна')
-            self.label.setText('Сейчас: ' + message)
+            if not measured:
+                self.panel.source_hint.setText(source or 'Доступность неизвестна')
+            self.speed.setText('Проверить скорость')
+            self.speed.setToolTip(message)
+            if measured:
+                self.label.setText(message.split('\n')[-1])
+                self.label.show()
             self.speed.setEnabled(measurable)

@@ -324,7 +324,6 @@ class RoutesPage(QWidget):
         managed = next((r for r in routes if r['active'] and r['name'] == ROUTE), None)
         self.enabled = managed is not None
         self.disable.setEnabled(self.enabled)
-        self.window.ru_switch.setChecked(self.enabled)
         if not managed:
             message = 'Общий маршрут выключен'
         elif current.get('id') != managed['id']:
@@ -341,7 +340,6 @@ class RoutesPage(QWidget):
         self.api_state.setText(message)
         self.status.setText(message)
         self.window.state.setText(message)
-        self.window.ru_switch.setChecked(self.enabled)
 
     def poll(self):
         if self.connected and self.isVisible():

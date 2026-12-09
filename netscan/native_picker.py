@@ -51,6 +51,9 @@ class VpnPicker(QDialog):
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.note)
         actions = QHBoxLayout()
+        self.check_one = PushButton('Проверить сервер')
+        self.check_one.clicked.connect(lambda: self.check_group(single=True))
+        actions.addWidget(self.check_one)
         self.check = PushButton('Проверить группу')
         self.check.clicked.connect(self.check_group)
         actions.addWidget(self.check)
@@ -77,11 +80,24 @@ class VpnPicker(QDialog):
 
         def loaded(reply):
             self.instance, groups, self.profiles = reply
+            self.pref = f'{self.instance}/vpn_picker'
+            settings = self.window.settings
+            if (not settings.contains(self.pref + '/node')
+                    and settings.value('connection/vpn_instance') == self.instance
+                    and settings.value('connection/vpn_kind') == 'xray'):
+                previous, separator, _ = settings.value('connection/native_name', '').rpartition(' через ')
+                matches = [p for p in self.profiles if p['name'] == previous and p['type'] in XRAY_NODE_TYPES]
+                if separator and len(matches) == 1:
+                    settings.setValue(self.pref + '/group', matches[0]['group'])
+                    settings.setValue(self.pref + '/node', matches[0]['id'])
+            saved_group = settings.value(self.pref + '/group', -1, type=int)
             self.tabs.blockSignals(True)
             for group in groups:
                 index = self.tabs.addTab(group['name'])
                 self.tabs.setTabData(index, group['id'])
                 self.tabs.setTabToolTip(index, group['name'])
+                if group['id'] == saved_group:
+                    self.tabs.setCurrentIndex(index)
             self.tabs.blockSignals(False)
             self.render()
         self.task(run, loaded)
@@ -122,7 +138,8 @@ class VpnPicker(QDialog):
                 if profile['id'] in self.results:
                     self.show_result(profile['id'], *self.results[profile['id']])
         if self.rows:
-            self.list.setCurrentItem(next(iter(self.rows.values())))
+            saved = self.window.settings.value(self.pref + '/node', -1, type=int)
+            self.list.setCurrentItem(self.rows.get(saved) or next(iter(self.rows.values())))
         self.note.setText(f'Источник · {self.source}' if self.rows else 'В группе нет подходящих серверов для Xray.')
         self.update_buttons()
 
@@ -130,6 +147,7 @@ class VpnPicker(QDialog):
         ready = self.busy in ('', 'test') and self.pending is None and not self.closing
         row = self.list.currentItem()
         self.select.setEnabled(ready and row is not None and not row.isDisabled())
+        self.check_one.setEnabled(self.busy == '' and self.select.isEnabled())
         self.tabs.setEnabled(ready)
         self.list.setEnabled(ready)
         self.check.setEnabled(ready and bool(self.rows))
@@ -158,35 +176,26 @@ class VpnPicker(QDialog):
             row.setToolTip(2, detail)
             row.setForeground(2, QColor('#65d39b' if success else '#ff8787'))
 
-    def check_group(self):
+    def check_group(self, *, single=False):
         if self.busy == 'test':
             self.stop.set()
             return
-        from netscan.chain_checks import check_xray_node
+        from netscan.chain_checks import check_xray_nodes
         self.stop = threading.Event()
         stop = self.stop
-        ids = list(self.rows)
+        ids = [self.list.currentItem().data(0, Qt.ItemDataRole.UserRole)] if single else list(self.rows)
         resolve = self.source_client()
         self.busy = 'test'
         self.update_buttons()
-        self.note.setText('Проверяем серверы по очереди. Сервер можно выбрать в любой момент.')
+        self.note.setText('Проверяем выделенный сервер…' if single else 'Проверяем группу. Можно выбрать сервер в любой момент.')
 
         def run():
             if stop.is_set():
                 return
             client, hop = resolve()
-            for ident in ids:
-                if stop.is_set():
-                    break
-                try:
-                    detail = check_xray_node(client, hop, ident, stop)
-                    success = bool(detail)
-                except ThroneError as exc:
-                    detail, success = str(exc), False
-                if not stop.is_set():
-                    self.tested.emit(ident, detail or 'Выход в интернет не подтверждён', success)
+            check_xray_nodes(client, hop, ids, stop, self.tested.emit)
 
-        self.task(run, lambda _: self.note.setText('Проверка остановлена.' if stop.is_set() else 'Проверка группы завершена.'))
+        self.task(run, lambda _: self.note.setText('Проверка остановлена.' if stop.is_set() else 'Проверка завершена.'))
 
     def choose(self):
         row = self.list.currentItem()
@@ -219,6 +228,8 @@ class VpnPicker(QDialog):
 
         def saved(value):
             self.window.settings.setValue('connection/vpn_instance', self.instance)
+            self.window.settings.setValue(self.pref + '/group', self.tabs.tabData(self.tabs.currentIndex()))
+            self.window.settings.setValue(self.pref + '/node', ident)
             self.selection = (*value, 'xray')
             self.accept()
         self.task(run, saved)

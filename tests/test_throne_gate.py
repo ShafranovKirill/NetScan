@@ -16,7 +16,7 @@ def test_quiet_startup_then_scan_only_and_reconnect():
     window.task_running = lambda: False
     window.nav = QListWidget()
     window.nav.addItems(['Home', 'Scan', 'Routes', 'Subscriptions', 'Throne'])
-    window.scan_connect, window.share, window.apply_on_import = [QPushButton() for _ in range(3)]
+    window.scan_connect, window.share = QPushButton(), QPushButton()
     calls = []
     page = ThronePage(window)
     page.startup()
@@ -27,7 +27,7 @@ def test_quiet_startup_then_scan_only_and_reconnect():
     assert page.dialog.isVisible()
     page.dialog.reject()
     assert page.offline and window.nav.currentRow() == 1
-    assert window.share.isHidden() and window.apply_on_import.isHidden()
+    assert window.share.isHidden()
     page.open_connection()
     page.connection_changed(True, 'OK')
     assert not page.offline and page.dialog is None and window.nav.currentRow() == 0

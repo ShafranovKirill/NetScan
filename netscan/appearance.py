@@ -1,20 +1,12 @@
 """Shared desktop theme and Fluent controls."""
-from PySide6.QtCore import QSignalBlocker
 from PySide6.QtGui import QColor, QFont, QPalette
-from qfluentwidgets import ComboBox, SwitchButton, Theme, setFontFamilies, setTheme, setThemeColor
+from qfluentwidgets import ComboBox, Theme, setFontFamilies, setTheme, setThemeColor
 
 
 class ChoiceBox(ComboBox):
     """Text and application data use the same argument order as QComboBox."""
     def addItem(self, text, userData=None):
         super().addItem(text, userData=userData)
-
-
-class RouteSwitch(SwitchButton):
-    def setChecked(self, checked):
-        # Reflect an API reply without issuing a new routing request.
-        with QSignalBlocker(self):
-            super().setChecked(checked)
 
 
 def apply_theme(app):

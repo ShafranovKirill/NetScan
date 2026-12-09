@@ -155,7 +155,6 @@ class ThronePage(QWidget):
             item.setFlags(flags & ~Qt.ItemFlag.ItemIsEnabled if offline else flags | Qt.ItemFlag.ItemIsEnabled)
         w.scan_connect.setVisible(offline)
         w.share.setVisible(not offline)
-        w.apply_on_import.setVisible(not offline)
         if offline:
             w.nav.setCurrentRow(1)
         elif w.nav.currentRow() == 1:

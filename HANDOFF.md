@@ -110,3 +110,9 @@ Tested both paths on isolated Throne 1.4.1 with loopback HTTP hops and an indepe
 The VPN dialog shows subscriptions and local groups as tabs. Selecting a supported server creates a two-hop Xray profile immediately. Group tests are optional, sequential and interruptible. The Xray document contains only server settings and the dialer connection between hops. Allowlisted domains and IPs are managed exclusively by the global Throne route. Its academic HTTP target is pinned when applying rules; switching active profiles in Throne or connecting from NetScan preserves that target. The Routes page reports the applied destination and group-specific overrides.
 
 Isolated Throne 1.4.1 traffic checks sent matched and unmatched domains through an Xray profile, a separate HTTP profile and a native chain with a different entry. All six paths used the expected outbound. No live desktop route changes were needed.
+
+## 2026-12-09 · Compact Home and faster VPN checks (0.9.1)
+
+Global allowlist activation is confined to Routes. Scanner imports add profiles only. Home keeps the last successful connection, speed test and activation; restoration remains in Throne settings. The VPN picker remembers the chosen group and node per API instance. Selection remains independent of optional tests for the highlighted node or the group. Group checks submit verified two-hop test configs in batches of up to six to Throne's URL latency runner under its current concurrency settings.
+
+On isolated Throne 1.4.1, three synthetic endpoints took 2.56 seconds as three single checks and 0.85 seconds as a batch. Cleanup restored the original profile inventory. 49 targeted tests passed.
