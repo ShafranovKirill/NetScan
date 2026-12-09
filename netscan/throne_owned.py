@@ -48,12 +48,20 @@ class OwnedObjects:
         from netscan.connection_ui import capture
         before = capture(self.client)
         target = before.copy()
-        saved = original.get('state', {}) if original.get('address') == self.client.address else {}
+        trusted = (original.get('address') == self.client.address
+                   and original.get('instance', self.settings.group()) == self.settings.group())
+        saved = original.get('state', {}) if trusted else {}
         profiles = self.client.profiles()
         active = next((p for p in profiles if p['id'] == before['profile']), None)
         if active and self.matches('profiles', active) and 'profile' in saved:
             if saved['profile'] is None or any(p['id'] == saved['profile'] for p in profiles):
                 target['profile'] = saved['profile']
+        applied = original.get('applied') or {}
+        same_instance = original.get('instance') == self.settings.group()
+        if same_instance and saved and active and before['profile'] == applied.get('profile') and self.matches('profiles', active):
+            for mode in ('tun', 'system_proxy'):
+                if mode in saved and before[mode] == applied.get(mode):
+                    target[mode] = saved[mode]
         _, routes = self.client.snapshot()
         current = next((r for r in routes if r['id'] == before['route']), None)
         prior = previous_route if previous_route >= 0 else saved.get('route')
