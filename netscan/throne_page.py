@@ -1,7 +1,10 @@
 """Local Throne connection, startup choice and scoped cleanup."""
 import json
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPixmap
+from qfluentwidgets import PrimaryPushButton
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from netscan.connection_ui import capture, restore
@@ -48,6 +51,13 @@ class ThronePage(QWidget):
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setMinimumWidth(420)
         layout = QVBoxLayout(dialog)
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setPixmap(QPixmap(str(Path(__file__).with_name('data') / 'brand.png')).scaled(
+            140, 80, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        layout.setContentsMargins(25, 20, 25, 22)
+        layout.setSpacing(12)
+        layout.addWidget(logo)
         layout.addWidget(self.window.heading('Подключить Throne'))
         guide = QLabel('В Throne откройте Settings → Integration Settings → Throne API. '
                        'Включите API для этого компьютера, нажмите Copy for scripts, затем OK.')
@@ -56,11 +66,11 @@ class ThronePage(QWidget):
         self.dialog_status = QLabel(self.status.text())
         self.dialog_status.setWordWrap(True)
         layout.addWidget(self.dialog_status)
-        connect = QPushButton('Вставить настройки и подключить')
+        connect = PrimaryPushButton('Вставить настройки и подключить')
         connect.setObjectName('primary')
         connect.clicked.connect(self.paste)
         layout.addWidget(connect)
-        layout.addWidget(self.window.button('Только сканирование', dialog.reject))
+        layout.addWidget(self.window.button('Простое сканирование сети', dialog.reject))
         dialog.finished.connect(self.finished)
         dialog.open()
 
@@ -78,6 +88,7 @@ class ThronePage(QWidget):
         self.offline = offline
         for index in (0, 2, 3, 4):
             item = w.nav.item(index)
+            item.setHidden(offline)
             flags = item.flags()
             item.setFlags(flags & ~Qt.ItemFlag.ItemIsEnabled if offline else flags | Qt.ItemFlag.ItemIsEnabled)
         w.scan_connect.setVisible(offline)
@@ -92,6 +103,8 @@ class ThronePage(QWidget):
         self.status.setText(message)
         initial = self.checking_startup
         self.checking_startup = False
+        if connected and initial and self.window.nav.currentRow() == 0:
+            self.window.pending_page = 0
         if not connected and not self.dialog and (initial or not self.offline):
             self.open_connection()
         if self.dialog:

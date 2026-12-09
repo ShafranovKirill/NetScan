@@ -82,3 +82,9 @@ Tested against an isolated Throne 1.4.1 on loopback. Home applied and disabled t
 ## 2026-12-09 · Throne API onboarding and academic subscriptions
 
 NetScan accepts both lines from Throne's Copy for scripts button, checks the local API and saves the verified key in the OS password vault. The scan results can be added directly to Throne. Managed subscriptions download through the classic academic HTTP proxy. Chain candidates are tested sequentially before saving. Isolated Throne 1.4.1 tests exercised routing and HTTP CONNECT with VLESS. The desktop API answered on port 9095. The classic academic proxy refused connections during the live check, so a real provider refresh through that proxy remains unverified.
+
+## 2026-12-09 · Graphite workspace (0.5.0)
+
+Branch feat/graphite-workspace builds on the local Throne integration. PySide6-Fluent-Widgets 1.11.3 supplies the controls. Both logo variants are packaged in netscan/data. The Home profile remembers the selected academic HTTP hop, optional tested VPN and TUN preference. Scan contains the network queue and preferences. At startup, a failed local API check opens the setup dialog. Standalone scan hides the Throne controls. The Throne page previews cleanup using per-instance receipts, preserving unverified legacy objects.
+
+Checked initial setup, scanner-only navigation, clipboard reconnect, saved online startup and isolated Throne 1.4.1 cleanup. Updated Linux portable is installed in ~/.local/bin/netscan. Changing TUN on the user's live instance is outside the UI acceptance checks. No release or merge to develop.

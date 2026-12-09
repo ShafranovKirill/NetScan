@@ -212,13 +212,17 @@ class ConnectionPanel(QFrame):
             settings = QSettings(location, fmt)
             key = 'connection/original'
             fresh = not settings.contains(key)
+            instance = client.owned.settings.group()
             if fresh:
-                settings.setValue(key, json.dumps({'address': client.address, 'state': before}))
+                original = {'address': client.address, 'state': before, 'instance': instance}
+                settings.setValue(key, json.dumps(original))
                 settings.sync()
                 if settings.status() != QSettings.Status.NoError:
                     raise ThroneError('Не удалось сохранить исходное подключение.')
-            elif json.loads(settings.value(key))['address'] != client.address:
-                raise ThroneError('Сначала верните обычный режим предыдущего экземпляра Throne.')
+            else:
+                original = json.loads(settings.value(key))
+                if original['address'] != client.address or original.get('instance', instance) != instance:
+                    raise ThroneError('Сначала верните обычный режим предыдущего экземпляра Throne.')
             try:
                 if before['tun'] != tun or before['system_proxy'] == tun:
                     client.request('PUT', 'modes', {'tun': tun, 'system_proxy': not tun})
@@ -226,6 +230,11 @@ class ConnectionPanel(QFrame):
                 status = client.request('GET', 'status')
                 if status['state'] != 'running' or (status.get('profile') or {}).get('id') != profile:
                     raise ThroneError('Throne не подтвердил запуск профиля.')
+                original['instance'] = instance
+                original['applied'] = {'profile': profile, 'route': before['route'],
+                                       'tun': status['tun'], 'system_proxy': status['system_proxy']}
+                settings.setValue(key, json.dumps(original))
+                settings.sync()
             except ThroneError as error:
                 try:
                     restore(client, before)
@@ -253,7 +262,8 @@ class ConnectionPanel(QFrame):
         def run():
             client = Throne(*options)
             original = json.loads(saved)
-            if original['address'] != client.address:
+            if (original['address'] != client.address
+                    or original.get('instance', client.owned.settings.group()) != client.owned.settings.group()):
                 raise ThroneError('Для возврата укажите исходный адрес локального API Throne.')
             restore(client, original['state'])
             return client.snapshot(), client.profiles()

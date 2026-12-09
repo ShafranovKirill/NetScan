@@ -149,9 +149,12 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
                 udp_node = node['type'] in ('hysteria', 'hysteria2', 'tuic', 'wireguard')
                 progress(prefix, 'Нужен UDP, HTTP CONNECT поддерживает TCP' if udp_node else 'Протокол не поддерживается', '')
                 continue
-            config = client.request('GET', f'profiles/{node["id"]}/config')['outbound']
             try:
+                config = client.request('GET', f'profiles/{node["id"]}/config')['outbound']
                 payload = build_payload(config, hop, f'{name} через {address}')
+            except ThroneError as exc:
+                progress(prefix, str(exc), '')
+                continue
             except (KeyError, Unsupported):
                 progress(prefix, 'Параметры узла не поддерживаются', '')
                 continue
