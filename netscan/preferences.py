@@ -35,3 +35,17 @@ def save_credentials(username: str, password: str) -> None:
         _vault().set_password(SERVICE, ACCOUNT, json.dumps({'username': username, 'password': password}))
     except Exception:
         raise RuntimeError('Хранилище паролей недоступно. Разблокируйте его и повторите попытку. Данные не сохранены.') from None
+
+
+def load_throne_key() -> str:
+    try:
+        return _vault().get_password(SERVICE, 'throne-api') or ''
+    except Exception:
+        return ''
+
+
+def save_throne_key(key: str) -> None:
+    try:
+        _vault().set_password(SERVICE, 'throne-api', key)
+    except Exception:
+        raise RuntimeError('Не удалось сохранить ключ в хранилище паролей.') from None

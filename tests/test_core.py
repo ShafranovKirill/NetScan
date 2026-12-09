@@ -108,3 +108,30 @@ def test_stop_before_scan(monkeypatch):
 def test_scope_guard():
     scanner = core.Scanner(core.Options())
     with pytest.raises(ValueError): scanner.run(['10.0.0.0/8'], lambda *a: None, lambda *a: None)
+
+
+def test_speed_uses_the_selected_proxy_and_limits_download(monkeypatch):
+    make_client = httpx.Client
+    proxies = []
+
+    def respond(request):
+        if request.url.host == 'example.com':
+            return httpx.Response(407, headers={'Proxy-Authenticate': 'Basic realm="test"'})
+        assert request.url.scheme == 'https'
+        assert request.url.params['bytes'] == str(core.DOWNLOAD_BYTES)
+        return httpx.Response(200, headers={'Content-Type': 'application/octet-stream'},
+                              stream=httpx.ByteStream(b'x' * core.DOWNLOAD_BYTES))
+
+    def client(**kwargs):
+        assert kwargs['trust_env'] is False
+        assert 'verify' not in kwargs
+        proxies.append(kwargs['proxy'])
+        return make_client(transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(core.httpx, 'Client', client)
+    readings = iter([100.0, 102.0, 102.0])
+    monkeypatch.setattr(core, 'time', type('Clock', (), {'monotonic': lambda: next(readings)}))
+    rate = core.proxy_download_speed('192.0.2.10:8111', core.Options(username='demo', password='test'))
+    assert proxies[0] == 'http://192.0.2.10:8111'
+    assert proxies[1].auth == ('demo', 'test')
+    assert rate == 20

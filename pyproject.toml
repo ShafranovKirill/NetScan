@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netscan-desktop"
-version = "0.3.2"
+version = "0.4.0"
 description = "Desktop subnet and HTTP proxy availability scanner"
 requires-python = ">=3.11"
 license = "MIT"
@@ -18,6 +18,9 @@ netscan = "netscan.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["netscan*"]
+
+[tool.setuptools.package-data]
+netscan = ["data/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "packaging/test_validate_release.py"]

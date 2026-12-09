@@ -201,3 +201,38 @@ class Scanner:
                             self.stop.set()
                             break
         return 'Достигнут лимит' if self.stop.is_set() and self.options.limit and self.found >= self.options.limit else 'Остановлено' if self.stop.is_set() else 'Завершено'
+
+
+DOWNLOAD_BYTES = 5_000_000
+DOWNLOAD_URL = 'https://speed.cloudflare.com/__down'
+
+
+def proxy_download_speed(address: str, options: Options) -> float:
+    """Return approximate download Mbps through this HTTP proxy, over verified TLS."""
+    host, port = address.rsplit(':', 1)
+    proxy_url = f'http://{ipaddress.IPv4Address(host)}:{int(port)}'
+    auth = None
+    with httpx.Client(proxy=proxy_url, trust_env=False, timeout=5) as client:
+        with client.stream('GET', 'http://example.com/') as response:
+            if response.status_code == 407:
+                challenge = response.headers.get('proxy-authenticate', '')
+                if not options.username or not challenge.lower().startswith('basic'):
+                    raise ValueError('Нужна авторизация Basic для прокси.')
+                auth = (options.username, options.password)
+
+    with httpx.Client(proxy=httpx.Proxy(proxy_url, auth=auth), trust_env=False, timeout=5) as client:
+        with client.stream('GET', DOWNLOAD_URL, params={'bytes': DOWNLOAD_BYTES},
+                           headers={'Accept-Encoding': 'identity'}) as response:
+            response.raise_for_status()
+            if response.headers.get('content-type', '').lower().split(';')[0] != 'application/octet-stream':
+                raise ValueError('Сервер не вернул данные для замера.')
+            start = time.monotonic()
+            received = 0
+            for chunk in response.iter_raw():
+                received += min(len(chunk), DOWNLOAD_BYTES - received)
+                elapsed = time.monotonic() - start
+                if received >= DOWNLOAD_BYTES or elapsed >= 8:
+                    break
+            if received < 128_000:
+                raise ValueError('Прокси передал слишком мало данных.')
+            return received * 8 / max(time.monotonic() - start, 0.001) / 1_000_000

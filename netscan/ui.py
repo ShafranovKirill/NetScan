@@ -10,8 +10,12 @@ from PySide6.QtGui import QColor, QIcon, QRegularExpressionValidator, QPalette
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPushButton,
     QLineEdit, QListWidget, QAbstractItemView, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QHBoxLayout, QFormLayout, QSpinBox, QDoubleSpinBox, QSplitter,
-    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QCheckBox, QStackedWidget, QFrame, QMenu)
-from netscan.core import Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS
+    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QCheckBox, QStackedWidget, QFrame, QMenu, QComboBox)
+from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS,
+                          proxy_download_speed)
+from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
+from netscan.routes_ui import RoutesPage
+from netscan.throne import Throne, ThroneError
 from netscan import __version__
 from netscan.preferences import load_credentials, save_credentials
 from netscan.sharing import make_links, make_throne_links, write_links
@@ -38,7 +42,31 @@ class Worker(QThread):
         self.summary.emit(message)
 
 
+class Task(QThread):
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, work, parent):
+        super().__init__(parent)
+        self.work = work
+
+    def run(self):
+        try:
+            self.succeeded.emit(self.work())
+        except ThroneError as exc:
+            self.failed.emit(str(exc))
+        except Exception:
+            self.failed.emit('Операция не завершена. Проверьте подключение и повторите.')
+        finally:
+            self.work = None
+
+
+HOME, SCAN, SUBNETS, ROUTES, SETTINGS = range(5)
+
+
 class Window(QMainWindow):
+    throne_previous = Signal(int)
+
     def __init__(self, settings=None):
         super().__init__()
         self.setWindowTitle('NetScan')
@@ -46,6 +74,11 @@ class Window(QMainWindow):
         self.setMinimumSize(1000, 680)
         self.settings = settings if settings is not None else QSettings('NetScan', 'NetScan')
         self.worker = None
+        self.task = None
+        self.task_callbacks = None
+        self.quick = ''
+        self.quick_result = None
+        self.throne_previous.connect(self.save_previous_route)
         self.results = []
         self.last_summary = ''
         icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).parent.parent / 'packaging'))
@@ -56,8 +89,8 @@ class Window(QMainWindow):
         side = QVBoxLayout(sidebar); side.setContentsMargins(16, 24, 16, 18); side.setSpacing(16)
         brand = QLabel('NetScan'); brand.setObjectName('brand'); side.addWidget(brand)
         self.nav = QListWidget(); self.nav.setObjectName('navigation')
-        self.nav.addItems(['Сканирование', 'Подсети', 'Параметры'])
-        self.nav.setFixedHeight(150); side.addWidget(self.nav)
+        self.nav.addItems(['Главная', 'Сканирование', 'Подсети', 'Маршруты', 'Параметры'])
+        self.nav.setFixedHeight(260); side.addWidget(self.nav)
         side.addStretch()
         self.queue_summary = QLabel(); self.queue_summary.setObjectName('muted'); self.queue_summary.setWordWrap(True)
         side.addWidget(self.queue_summary)
@@ -68,6 +101,27 @@ class Window(QMainWindow):
         self.pages = QStackedWidget(); content_layout.addWidget(self.pages, 1)
         shell.addWidget(content, 1)
 
+        home_page = QWidget()
+        home = QVBoxLayout(home_page)
+        home.addWidget(self.heading('Главная'))
+        home_controls = QHBoxLayout()
+        self.classic = self.button('Проверить классический прокси', self.check_classic)
+        self.classic.setToolTip('Одна проверка HTTP-прокси 10.0.0.1:3128')
+        self.find_first = self.button('Найти доступный адрес', self.find_available)
+        self.find_first.setObjectName('primary')
+        home_controls.addWidget(self.classic)
+        home_controls.addWidget(self.find_first)
+        home_controls.addStretch()
+        home.addLayout(home_controls)
+        self.home_result = QLabel('Классический прокси — 10.0.0.1:3128')
+        self.home_result.setWordWrap(True)
+        self.home_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        home.addWidget(self.home_result)
+        self.home_priority = QLabel()
+        home.addWidget(self.home_priority)
+        home.addStretch()
+        self.pages.addWidget(home_page)
+
         scan_page = QWidget(); scan = QVBoxLayout(scan_page); scan.setContentsMargins(0, 0, 0, 0); scan.setSpacing(16)
         scan.addWidget(self.heading('Сканирование'))
         top = QHBoxLayout()
@@ -75,8 +129,8 @@ class Window(QMainWindow):
         top.addWidget(self.count, 1)
         self.only_working = QCheckBox('Только рабочие'); self.only_working.toggled.connect(self.filter_rows)
         top.addWidget(self.only_working); scan.addLayout(top)
-        self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(['Прокси', 'Состояние', 'Google', 'Example', 'Авторизация', 'HTTP', 'мс', 'Время'])
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(['Прокси', 'Состояние', 'Google', 'Example', 'Авторизация', 'HTTP', 'мс', 'Время', 'Мбит/с'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -89,6 +143,9 @@ class Window(QMainWindow):
         sharing = QHBoxLayout()
         self.share = QPushButton('Экспорт в VPN-клиент ▾')
         client_menu = QMenu(self.share)
+        client_menu.addAction('Throne — импортировать', lambda: self.import_to_throne(False))
+        client_menu.addAction('Throne — импортировать и включить маршруты', lambda: self.import_to_throne(True))
+        client_menu.addSeparator()
         client_menu.addAction('Throne — скопировать профили', lambda: self.copy_links(native=True))
         client_menu.addAction('Nekoray — скопировать HTTP-ссылки', lambda: self.copy_links(native=False))
         client_menu.addSeparator()
@@ -98,6 +155,9 @@ class Window(QMainWindow):
         self.share.setObjectName('primary'); sharing.addWidget(self.share)
         sharing.addWidget(self.button('Копировать адреса', self.copy_address))
         self.recheck = self.button('Перепроверить', self.retest); sharing.addWidget(self.recheck)
+        self.speed = self.button('Скорость', self.measure_speed)
+        self.speed.setToolTip('Скачать до 5 МБ через один выбранный HTTP-прокси')
+        sharing.addWidget(self.speed)
         sharing.addStretch()
         export_button = QPushButton('Экспорт ▾')
         export_menu = QMenu(export_button)
@@ -137,13 +197,23 @@ class Window(QMainWindow):
         box.addWidget(self.networks, 1)
         saved = self.settings.value('networks', [])
         if isinstance(saved, str): saved = [saved]
-        for network in saved or []: self.networks.addItem(network)
+        if not self.settings.contains('subnets_seeded'):
+            seed = local_networks()
+            if seed:
+                saved = list(dict.fromkeys([*(saved or []), *seed]))
+                self.settings.setValue('networks', saved)
+                self.settings.setValue('subnets_seeded', True)
+        for network in saved or []:
+            self.networks.addItem(network)
         row = QHBoxLayout()
         row.addWidget(self.button('↑ Выше', lambda: self.move(-1)))
         row.addWidget(self.button('↓ Ниже', lambda: self.move(1)))
         row.addWidget(self.button('Удалить', self.remove)); row.addStretch()
         row.addWidget(self.button('Импорт .txt', self.import_networks)); box.addLayout(row)
         subnet.addWidget(self.config, 1); self.pages.addWidget(subnet_page)
+
+        self.routes = RoutesPage(self)
+        self.pages.addWidget(self.routes)
 
         params_page = QWidget(); params_layout = QVBoxLayout(params_page); params_layout.setContentsMargins(0, 0, 0, 0); params_layout.setSpacing(20)
         params_layout.addWidget(self.heading('Параметры'))
@@ -155,6 +225,13 @@ class Window(QMainWindow):
         self.limit = QSpinBox(); self.limit.setRange(0, 10000); self.limit.setSpecialValueText('Без ограничения')
         for label, field in [('Порт прокси', self.port), ('Одновременных проверок', self.parallel), ('Ожидание ответа порта', self.timeout), ('Остановиться после рабочих', self.limit)]:
             field.setMaximumWidth(310); form.addRow(label, field)
+        self.primary = QComboBox()
+        self.primary.setEditable(True)
+        self.primary.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.primary.setMaximumWidth(310)
+        self.primary.setEditText(self.settings.value('primary_network', DEFAULT_PRIMARY))
+        self.primary.lineEdit().setPlaceholderText(DEFAULT_PRIMARY)
+        form.addRow('Основная подсеть', self.primary)
         self.username = QLineEdit(); self.username.setPlaceholderText('Логин сети')
         self.password = QLineEdit(); self.password.setEchoMode(QLineEdit.EchoMode.Password); self.password.setPlaceholderText('Пароль сети')
         try:
@@ -182,7 +259,9 @@ class Window(QMainWindow):
         self.stop = self.button('Остановить', self.stop_scan); self.stop.setEnabled(False)
         controls.addWidget(self.start); controls.addWidget(self.pause); controls.addWidget(self.stop); controls.addStretch()
         content_layout.addLayout(controls)
-        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex); self.nav.setCurrentRow(0)
+        self.nav.currentRowChanged.connect(self.change_page)
+        self.change_page(HOME)
+        self.nav.setCurrentRow(HOME)
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
             value = self.settings.value(name)
             if value is not None:
@@ -199,15 +278,128 @@ class Window(QMainWindow):
             except (OSError, ValueError):
                 self.state.setText('Не удалось загрузить сохранённые результаты')
 
+    def change_page(self, index):
+        self.pages.setCurrentIndex(index)
+        self.start.setVisible(index == SCAN)
+        if index == ROUTES:
+            self.routes.refresh()
+
+    def save_previous_route(self, route_id):
+        self.settings.setValue('throne/previous', route_id)
+        self.settings.sync()
+
+    def task_running(self):
+        return self.task is not None
+
+    def run_task(self, work, success, failure):
+        if self.task_running():
+            return False
+        self.task_callbacks = success, failure
+        self.task = Task(work, self)
+        self.task.succeeded.connect(self.task_succeeded)
+        self.task.failed.connect(self.task_failed)
+        self.task.finished.connect(self.task_finished)
+        self.task.start()
+        return True
+
+    def task_succeeded(self, value):
+        self.task_callbacks[0](value)
+
+    def task_failed(self, message):
+        self.task_callbacks[1](message)
+
+    def task_finished(self):
+        self.task.deleteLater()
+        self.task = None
+        self.task_callbacks = None
+
+    def measure_speed(self):
+        selected = self.table.selectionModel().selectedRows()
+        if len(selected) != 1 or self.table.isRowHidden(selected[0].row()):
+            self.state.setText('Выберите один адрес для замера скорости.')
+            return
+        if self.worker and self.worker.isRunning():
+            self.state.setText('Дождитесь завершения поиска перед замером скорости.')
+            return
+        row = selected[0].row()
+        address = self.results[row].address
+        options = self.options()
+
+        def run():
+            try:
+                return f'{proxy_download_speed(address, options):.2f}'
+            except ValueError as exc:
+                raise ThroneError(str(exc)) from None
+            except Exception:
+                raise ThroneError('Не удалось скачать тестовые данные через этот прокси.') from None
+
+        def done(speed):
+            self.table.item(row, 8).setText(speed)
+            self.state.setText(f'{address} • загрузка {speed} Мбит/с')
+
+        if self.run_task(run, done, self.state.setText):
+            self.table.item(row, 8).setText('—')
+            self.state.setText(f'Замеряем скорость {address}…')
+
+    def import_to_throne(self, apply_routes):
+        results = self.selected_results(working_only=True)
+        if not results:
+            self.state.setText('Выберите рабочие прокси для импорта в Throne.')
+            return
+        try:
+            policy = self.routes.policy() if apply_routes else {}
+        except (RuntimeError, ValueError) as exc:
+            self.state.setText(str(exc))
+            return
+        credentials = (self.username.text(), self.password.text()) if self.include_credentials.isChecked() else ('', '')
+        options = self.routes.client_options()
+        previous = self.settings.value('throne/previous', -1, type=int)
+
+        def run():
+            client = Throne(*options)
+            added, failed = client.import_proxies(results, *credentials)
+            note = f'Импортировано в Throne: {added} • ошибок: {failed}'
+            try:
+                if policy:
+                    snapshot = client.activate(policy, previous, self.throne_previous.emit)
+                    note += ' • маршруты включены'
+                else:
+                    snapshot = client.snapshot()
+                return note, (snapshot, client.profiles())
+            except ThroneError as exc:
+                return f'{note} • {exc}', None
+
+        def done(value):
+            note, snapshot = value
+            self.state.setText(note)
+            if snapshot:
+                self.routes.snapshot_received(snapshot)
+
+        if self.run_task(run, done, self.state.setText):
+            self.state.setText('Импортируем профили в Throne…')
+
     def heading(self, text):
         label = QLabel(text); label.setObjectName('heading'); return label
 
     def refresh_queue(self):
         number = self.networks.count()
         self.queue_summary.setText(f'В очереди: {number} подсетей\nПорт {self.port.value()}')
+        priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
+        self.home_priority.setText(f'Первая подсеть быстрого поиска — {priority}')
+        choices = prioritize(self.queue(), priority)
+        if choices != [self.primary.itemText(i) for i in range(self.primary.count())]:
+            current = self.primary.currentText()
+            self.primary.clear()
+            self.primary.addItems(choices)
+            self.primary.setEditText(current or priority)
         self.empty.setText('Список пуст. Добавьте подсети и начните поиск.' if not number else 'Результаты появятся после начала поиска.')
 
     def save_parameters(self):
+        try:
+            self.primary.setEditText(self.primary_network())
+        except ValueError:
+            self.settings_notice.setText('Укажите одну IPv4-подсеть в формате 10.133.51.0/24.')
+            return
         if self.remember.isChecked():
             try:
                 save_credentials(self.username.text(), self.password.text())
@@ -269,7 +461,21 @@ class Window(QMainWindow):
         self.settings.setValue('networks', [self.networks.item(i).text() for i in range(self.networks.count())])
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
             self.settings.setValue(name, field.value())
+        try:
+            self.settings.setValue('primary_network', self.primary_network())
+        except ValueError:
+            pass
         self.refresh_queue()
+
+    def primary_network(self):
+        entered = self.primary.currentText().strip()
+        values = normalize_networks(entered if '/' in entered else entered + '/24')
+        if len(values) != 1:
+            raise ValueError('Укажите одну основную подсеть.')
+        return values[0]
+
+    def queue(self):
+        return [self.networks.item(i).text() for i in range(self.networks.count())]
 
     def options(self):
         return Options(port=self.port.value(), concurrency=self.parallel.value(),
@@ -277,38 +483,80 @@ class Window(QMainWindow):
                        username=self.username.text(), password=self.password.text())
 
     def start_scan(self):
-        self.launch([self.networks.item(i).text() for i in range(self.networks.count())])
+        networks = self.queue()
+        priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
+        self.launch(prioritize(networks, priority) if priority in networks else networks)
 
-    def launch(self, networks):
-        if self.worker and self.worker.isRunning():
+    def check_classic(self):
+        options = self.options()
+        options.port = 3128
+        self.launch(['10.0.0.1/32'], options, quick='classic')
+
+    def find_available(self):
+        networks = prioritize(self.queue(), self.settings.value('primary_network', DEFAULT_PRIMARY))
+        self.launch(networks, self.options(), quick='first')
+
+    def launch(self, networks, options=None, quick=''):
+        if (self.worker and self.worker.isRunning()) or self.task_running():
             return
         if not networks:
-            self.nav.setCurrentRow(1); self.input.setFocus(); self.state.setText('Добавьте хотя бы одну подсеть или адрес.'); return
+            self.nav.setCurrentRow(SUBNETS)
+            self.input.setFocus()
+            self.state.setText('Добавьте хотя бы одну подсеть или адрес.')
+            return
         if host_count(networks) > MAX_HOSTS:
-            self.error(f'За один запуск — не более {MAX_HOSTS} адресов. Разделите список.'); return
+            self.error(f'За один запуск — не более {MAX_HOSTS} адресов. Разделите список.')
+            return
         if self.remember.isChecked():
-            try: save_credentials(self.username.text(), self.password.text())
+            try:
+                save_credentials(self.username.text(), self.password.text())
             except RuntimeError as exc:
-                self.error(str(exc)); return
+                self.error(str(exc))
+                return
         self.save()
-        self.results = []; self.table.setRowCount(0); self.count.setText('0 рабочих · 0 найдено')
-        self.empty.hide(); self.nav.setCurrentRow(0)
-        scanner = Scanner(self.options())
+        self.quick = quick
+        self.quick_result = None
+        if quick:
+            self.home_result.setText('Проверяем 10.0.0.1:3128…' if quick == 'classic' else 'Ищем первый рабочий прокси…')
+            self.nav.setCurrentRow(HOME)
+        else:
+            self.results = []
+            self.table.setRowCount(0)
+            self.count.setText('0 рабочих · 0 найдено')
+            self.empty.hide()
+            self.nav.setCurrentRow(SCAN)
+        options = options or self.options()
+        if quick:
+            options.limit = 1
+        scanner = Scanner(options)
         self.worker = Worker(scanner, networks)
-        self.worker.result.connect(self.add_result)
+        self.worker.result.connect(self.scan_result)
         self.worker.progress.connect(self.update_progress)
         self.worker.summary.connect(self.got_summary)
         self.worker.finished.connect(self.finished)
         self.config.setEnabled(False); self.params.setEnabled(False)
         self.start.setEnabled(False); self.recheck.setEnabled(False); self.clear_action.setEnabled(False)
+        self.classic.setEnabled(False); self.find_first.setEnabled(False); self.speed.setEnabled(False)
         self.pause.setEnabled(True); self.stop.setEnabled(True)
         self.progress.setValue(0); self.state.setText('Поиск запущен…')
         self.worker.start()
 
+    def scan_result(self, result):
+        if self.quick:
+            if self.quick != 'classic' and not result.working:
+                return
+            self.quick_result = result
+            for row, previous in enumerate(self.results):
+                if previous.address == result.address:
+                    self.results.pop(row)
+                    self.table.removeRow(row)
+                    break
+        self.add_result(result)
+
     def add_result(self, result):
         self.results.append(result)
         row = self.table.rowCount(); self.table.insertRow(row)
-        values = [result.address, result.status, result.google, result.example, result.auth, result.http, str(result.elapsed_ms), result.checked]
+        values = [result.address, result.status, result.google, result.example, result.auth, result.http, str(result.elapsed_ms), result.checked, '—']
         for col, value in enumerate(values):
             item = QTableWidgetItem(value)
             if col == 1:
@@ -333,7 +581,18 @@ class Window(QMainWindow):
     def finished(self):
         self.config.setEnabled(True); self.params.setEnabled(True)
         self.start.setEnabled(True); self.recheck.setEnabled(True); self.clear_action.setEnabled(True)
+        self.classic.setEnabled(True); self.find_first.setEnabled(True); self.speed.setEnabled(True)
         self.pause.setEnabled(False); self.stop.setEnabled(False); self.pause.setText('Пауза')
+        if self.quick:
+            if self.quick_result:
+                self.home_result.setText(f'{self.quick_result.address} • {self.quick_result.status}')
+            elif self.last_summary == 'Остановлено':
+                self.home_result.setText('Проверка остановлена.')
+            elif self.quick == 'classic':
+                self.home_result.setText('10.0.0.1:3128 недоступен с текущего подключения.')
+            else:
+                self.home_result.setText('Рабочий HTTP-прокси в очереди не найден.')
+            self.quick = ''
         self.state.setText(f'{self.last_summary} • {sum(r.working for r in self.results)} рабочих прокси')
         if self.last_summary == 'Завершено':
             self.progress.setValue(100)
@@ -404,7 +663,7 @@ class Window(QMainWindow):
             self.state.setText('Результаты доступны в окне, но не удалось сохранить историю.')
 
     def clear_results(self):
-        if self.worker and self.worker.isRunning(): return
+        if self.task_running() or (self.worker and self.worker.isRunning()): return
         self.results = []; self.table.setRowCount(0); self.count.setText('0 рабочих · 0 найдено')
         self.refresh_queue(); self.empty.show(); self.persist_results()
         self.state.setText('Сохранённые результаты очищены')
@@ -429,7 +688,16 @@ class Window(QMainWindow):
             self.stop_scan(); event.ignore()
             self.state.setText('Останавливаем поиск. Закройте окно после завершения проверок.')
         else:
-            self.persist_results(); self.password.clear(); self.save(); event.accept()
+            if self.task_running():
+                self.state.setText('Дождитесь завершения текущей операции.')
+                event.ignore()
+                return
+            self.persist_results()
+            self.routes.save()
+            self.routes.key.clear()
+            self.password.clear()
+            self.save()
+            event.accept()
 
 
 STYLE = '''
@@ -443,8 +711,8 @@ QListWidget#navigation { background: transparent; border: none; outline: none; }
 QListWidget#navigation::item { padding: 12px 14px; margin: 3px 0; border-radius: 7px; color: #9caec0; }
 QListWidget#navigation::item:selected { background: #183830; color: #81e3bd; }
 QListWidget#navigation::item:hover { background: #172331; }
-QLineEdit, QSpinBox, QDoubleSpinBox { background: #192430; border: 1px solid #344456; border-radius: 6px; padding: 9px; selection-background-color: #285f51; }
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #62cfa7; }
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: #192430; border: 1px solid #344456; border-radius: 6px; padding: 9px; selection-background-color: #285f51; }
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #62cfa7; }
 QLineEdit[invalid="true"] { border-color: #e5a277; }
 QPushButton { background: #1c2a38; border: 1px solid #344658; border-radius: 6px; padding: 10px 14px; }
 QPushButton:hover { background: #293c4e; }

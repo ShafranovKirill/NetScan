@@ -24,3 +24,5 @@ Qt libraries. Recipients may replace those libraries with compatible modified
 versions. The portable Windows executable can be extracted with PyInstaller
 archive tools. Full upstream sources and modification instructions are available
 at the links above; NetScan does not modify these dependencies.
+
+- Mobile domain whitelist: MIT, hxehex.real — https://github.com/hxehex/russia-mobile-internet-whitelist/tree/fad3653ebd4b212643774a4d10af3eb33838e4ff

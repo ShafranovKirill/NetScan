@@ -41,3 +41,34 @@ On2026-11-18 user confirmed both client paths work: native throne://add/ in Thro
 Current accepted source: develop release commit75454eb, PR4 and PR5 merged, tagv0.3.2 pushed;34 tests passed, installers running via Actions44311573782. Current source app0.3.2 launched without installation, system networking/active client connection preserved. No actual credentials or private export files committed.
 
 Final save: v0.3.2 installers published at https://github.com/ShafranovKirill/NetScan/releases/tag/v0.3.2 ; cloud test, Linux and Windows package jobs all succeeded. README and release notes document Nekoray's correct paste-as-link action. Clean develop, main untouched; no further implementation pending.
+
+## 0.4.0 · Throne integration and quick checks
+
+The agreed update adds local Throne import, a separately managed routing profile,
+the RU services and the complete pinned mobile domain preset, one-address on-demand
+download speed, and Home actions for the classic proxy and the first verified
+proxy. The default priority subnet is 10.133.51.0/24. Seed data for the academic
+network remains in the user's local NetScan data folder, outside Git and public
+packages. The regular scan continues to use the user's configured queue.
+
+Throne discovery uses the local thronectl and the documented API. An installed
+desktop instance needs its API enabled in its integration settings once.
+NetScan can accept the connection settings from the clipboard and optionally
+save the key in the OS vault. Profile import passes credential-bearing links
+through stdin. Routes are cloned from the current ordinary route, so disabling
+the managed profile can return to the original. No desktop API settings were
+changed during development.
+
+Verified with an isolated Throne 1.4.1 instance: initial import, deduplication,
+apply the complete mobile list plus a custom outbound, reapply while running,
+and switch back. Ran 38 focused source and packaging tests and inspected Home and Routes
+rendering. A loopback test subscription also imported, refreshed and was deleted through the API. The wheel contains the pinned mobile list and its upstream license.
+
+Further design discussion: an explicit Academy/Mobile mode can snapshot and
+restore the running profile, route and Tun state. The API supports starting and
+stopping profiles, setting Tun mode, and subscription group creation, refresh,
+deletion and testing. A synthetic native chain import was rejected by 1.4.1;
+use a Throne-created chain for the initial workflow and verify supported group
+front-proxy configuration before automating chains. Subscription fetching and
+profile tests over the academic path need separate verification. These ideas
+are outside this version.

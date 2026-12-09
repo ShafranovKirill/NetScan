@@ -1,0 +1,266 @@
+"""Routing editor for the managed NetScan profile in Throne."""
+from __future__ import annotations
+
+import json
+import os
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QPlainTextEdit, QVBoxLayout, QWidget)
+
+from netscan.preferences import load_throne_key, save_throne_key
+from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, load_mobile_domains, normalize_domain
+
+
+class RoutesPage(QWidget):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.settings = window.settings
+        self.connected = False
+        self.enabled = False
+        self.checked_keyring = False
+        self.selected_services = self.settings.value('throne/services', list(SERVICE_DOMAINS), type=list)
+        try:
+            self.overrides = json.loads(self.settings.value('throne/overrides', '{}'))
+        except (ValueError, TypeError):
+            self.overrides = {}
+        layout = QVBoxLayout(self)
+        layout.addWidget(window.heading('Маршруты'))
+
+        api = QFormLayout()
+        self.address = QLineEdit(self.settings.value('throne/address', ''))
+        self.address.setPlaceholderText('127.0.0.1:9095')
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText('Ключ из настроек интеграции Throne')
+        api.addRow('Локальный API', self.address)
+        key_controls = QHBoxLayout()
+        key_controls.addWidget(self.key, 1)
+        key_controls.addWidget(window.button('Вставить настройки', self.paste_api))
+        key_controls.addWidget(window.button('Запомнить ключ', self.remember_api))
+        api.addRow('Ключ API', key_controls)
+        layout.addLayout(api)
+        self.status = QLabel('Проверяем локальный Throne…')
+        self.status.setWordWrap(True)
+        connection = QHBoxLayout()
+        connection.addWidget(self.status, 1)
+        connection.addWidget(window.button('Проверить Throne', self.refresh))
+        layout.addLayout(connection)
+
+        presets = QHBoxLayout()
+        self.basic = QCheckBox('Основные RU-сервисы')
+        self.basic.setChecked(self.settings.value('throne/basic', True, type=bool))
+        self.mobile = QCheckBox('Полный мобильный белый список')
+        self.mobile.setChecked(self.settings.value('throne/mobile', False, type=bool))
+        presets.addWidget(self.basic)
+        presets.addWidget(window.button('Выбрать сервисы', self.choose_services))
+        presets.addWidget(self.mobile)
+        presets.addStretch()
+        layout.addLayout(presets)
+
+        self.direct = QPlainTextEdit(self.settings.value('throne/direct', ''))
+        self.direct.setPlaceholderText('Дополнительные домены напрямую, по одному на строку')
+        layout.addWidget(self.direct, 1)
+
+        custom = QHBoxLayout()
+        self.domain = QLineEdit()
+        self.domain.setPlaceholderText('Например, ctfcup.online')
+        self.outbound = QComboBox()
+        self.set_outbounds([])
+        custom.addWidget(self.domain, 1)
+        custom.addWidget(self.outbound, 1)
+        custom.addWidget(window.button('Назначить', self.add_rule))
+        layout.addLayout(custom)
+        self.rules = QListWidget()
+        self.rules.setMaximumHeight(105)
+        layout.addWidget(self.rules)
+        self.render_rules()
+
+        actions = QHBoxLayout()
+        actions.addWidget(window.button('Удалить правило', self.remove_rule))
+        actions.addStretch()
+        self.disable = window.button('Выключить', self.deactivate)
+        self.disable.setEnabled(False)
+        actions.addWidget(self.disable)
+        self.apply = window.button('Применить и включить', self.activate)
+        self.apply.setObjectName('primary')
+        actions.addWidget(self.apply)
+        layout.addLayout(actions)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(6000)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
+
+    def save(self):
+        self.settings.setValue('throne/address', self.address.text().strip())
+        self.settings.setValue('throne/basic', self.basic.isChecked())
+        self.settings.setValue('throne/services', self.selected_services)
+        self.settings.setValue('throne/mobile', self.mobile.isChecked())
+        self.settings.setValue('throne/direct', self.direct.toPlainText())
+        self.settings.setValue('throne/overrides', json.dumps(self.overrides, ensure_ascii=False))
+        self.settings.sync()
+
+    def paste_api(self):
+        values = {}
+        for line in QApplication.clipboard().text().splitlines():
+            name, _, value = line.strip().removeprefix('export ').partition('=')
+            if name in {'THRONE_ADDR', 'THRONE_KEY'}:
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                    value = value[1:-1]
+                values[name] = value
+        if not values.get('THRONE_KEY'):
+            self.status.setText('В Throne API нажмите «Скопировать для скриптов».')
+            return
+        self.address.setText(values.get('THRONE_ADDR', ''))
+        self.key.setText(values['THRONE_KEY'])
+        self.refresh()
+
+    def remember_api(self):
+        key = self.key.text().strip()
+        if not key:
+            self.status.setText('Сначала вставьте ключ Throne API.')
+            return
+        try:
+            save_throne_key(key)
+        except RuntimeError as exc:
+            self.status.setText(str(exc))
+            return
+        self.status.setText('Ключ сохранён в системном хранилище паролей.')
+
+    def client_options(self):
+        if not self.checked_keyring:
+            self.checked_keyring = True
+            if (not self.key.text() and os.environ.get('NETSCAN_NO_CREDENTIALS') != '1'
+                    and not (os.environ.get('THRONE_KEY') or os.environ.get('THRONE_KEY_FILE'))):
+                self.key.setText(load_throne_key())
+        self.save()
+        return self.address.text().strip(), self.key.text().strip()
+
+    def choose_services(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Основные RU-сервисы')
+        layout = QVBoxLayout(dialog)
+        choices = {}
+        for service, domains in SERVICE_DOMAINS.items():
+            item = QCheckBox(service)
+            item.setChecked(service in self.selected_services)
+            item.setToolTip(', '.join(domains))
+            choices[service] = item
+            layout.addWidget(item)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec():
+            self.selected_services = [service for service, item in choices.items() if item.isChecked()]
+            self.basic.setChecked(bool(self.selected_services))
+            self.save()
+
+    def set_outbounds(self, profiles):
+        selected = self.outbound.currentData()
+        self.outbound.clear()
+        self.outbound.addItem('Напрямую', -2)
+        self.outbound.addItem('Текущий VPN', -1)
+        for profile in profiles:
+            self.outbound.addItem(profile['name'], profile['id'])
+        index = self.outbound.findData(selected)
+        self.outbound.setCurrentIndex(max(index, 0))
+
+    def render_rules(self):
+        self.rules.clear()
+        for domain, target in self.overrides.items():
+            label = target['name']
+            self.rules.addItem(f'{domain} → {label}')
+
+    def add_rule(self):
+        try:
+            domain = normalize_domain(self.domain.text())
+        except ValueError:
+            self.status.setText('Введите домен, например ctfcup.online.')
+            return
+        self.overrides[domain] = {'id': self.outbound.currentData(), 'name': self.outbound.currentText()}
+        self.domain.clear()
+        self.render_rules()
+        self.save()
+
+    def remove_rule(self):
+        index = self.rules.currentRow()
+        if index >= 0:
+            del self.overrides[list(self.overrides)[index]]
+            self.render_rules()
+            self.save()
+
+    def policy(self):
+        domains = [domain for service in self.selected_services
+                   for domain in SERVICE_DOMAINS.get(service, ())] if self.basic.isChecked() else []
+        if self.mobile.isChecked():
+            domains.extend(load_mobile_domains())
+        domains.extend(normalize_domain(line) for line in self.direct.toPlainText().splitlines() if line.strip())
+        policy = {domain: -2 for domain in domains
+                  if not any(domain == override or domain.endswith('.' + override) for override in self.overrides)}
+        policy.update({domain: target['id'] for domain, target in self.overrides.items()})
+        return policy
+
+    def snapshot_received(self, value):
+        (status, routes), profiles = value
+        self.connected = True
+        self.set_outbounds(profiles)
+        current = status.get('route') or {}
+        self.enabled = any(route['active'] and route['name'] == ROUTE for route in routes)
+        self.disable.setEnabled(self.enabled)
+        state = 'NetScan включён' if self.enabled and current.get('name') == ROUTE else 'Маршруты NetScan выключены'
+        self.status.setText(f'Throne {status.get("version", "")} • {state} • {current.get("name", "Маршрут не выбран")}')
+
+    def failed(self, message):
+        self.connected = False
+        self.status.setText(message)
+
+    def poll(self):
+        if self.connected and self.isVisible():
+            self.refresh()
+
+    def refresh(self):
+        if self.window.task_running():
+            return
+        options = self.client_options()
+
+        def run():
+            client = Throne(*options)
+            return client.snapshot(), client.profiles()
+
+        self.window.run_task(run, self.snapshot_received, self.failed)
+
+    def activate(self):
+        try:
+            policy = self.policy()
+        except (RuntimeError, ValueError) as exc:
+            self.status.setText(str(exc))
+            return
+        if not policy:
+            self.status.setText('Выберите набор или добавьте домены.')
+            return
+        options = self.client_options()
+        previous = self.settings.value('throne/previous', -1, type=int)
+
+        def run():
+            client = Throne(*options)
+            profiles = client.profiles()
+            if set(policy.values()) - {-1, -2} - {p['id'] for p in profiles}:
+                raise RuntimeError('Один из назначенных профилей удалён из Throne. Замените его в правилах.')
+            return client.activate(policy, previous, self.window.throne_previous.emit), profiles
+
+        self.window.run_task(run, self.snapshot_received, self.failed)
+
+    def deactivate(self):
+        options = self.client_options()
+        previous = self.settings.value('throne/previous', -1, type=int)
+
+        def run():
+            client = Throne(*options)
+            return client.deactivate(previous), client.profiles()
+
+        self.window.run_task(run, self.snapshot_received, self.failed)

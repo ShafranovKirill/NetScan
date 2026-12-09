@@ -13,6 +13,7 @@ APP = QApplication.instance() or QApplication([])
 def window(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, 'load_credentials', lambda: ('', ''))
     monkeypatch.setattr(ui, 'load_history', lambda: [])
+    monkeypatch.setattr(ui, 'local_networks', lambda: [])
     monkeypatch.setattr(ui, 'save_history', lambda results: None)
     settings = QSettings(str(tmp_path / 'test.ini'), QSettings.Format.IniFormat)
     window = ui.Window(settings=settings)
@@ -57,11 +58,11 @@ def test_mask_and_ipv4_validation(window):
 
 
 def test_sidebar_and_empty_start(window):
-    assert window.pages.currentIndex() == 0
-    window.nav.setCurrentRow(2)
-    assert window.pages.currentIndex() == 2
+    assert window.pages.currentIndex() == ui.HOME
+    window.nav.setCurrentRow(ui.SETTINGS)
+    assert window.pages.currentIndex() == ui.SETTINGS
     window.start_scan()
-    assert window.pages.currentIndex() == 1
+    assert window.pages.currentIndex() == ui.SUBNETS
     assert window.worker is None
 
 
@@ -178,10 +179,57 @@ def test_bad_result_link_reports_status(window, monkeypatch):
 def test_client_export_menu(window):
     add_working(window,'192.0.2.4:3128')
     window.username.setText('test-user');window.password.setText('test-password')
-    actions=window.share.menu().actions()
-    actions[0].trigger()
+    actions = {action.text(): action for action in window.share.menu().actions()}
+    actions['Throne — скопировать профили'].trigger()
     assert APP.clipboard().text().startswith('throne://add/')
-    actions[1].trigger()
-    assert APP.clipboard().text()=='http://test-user:test-password@192.0.2.4:3128'
-    window.include_credentials.setChecked(False);actions[1].trigger()
+    nekoray = actions['Nekoray — скопировать HTTP-ссылки']
+    nekoray.trigger()
+    assert APP.clipboard().text() == 'http://test-user:test-password@192.0.2.4:3128'
+    window.include_credentials.setChecked(False)
+    nekoray.trigger()
     assert APP.clipboard().text()=='http://192.0.2.4:3128'
+
+
+def test_home_quick_actions_use_fixed_proxy_and_priority(window, monkeypatch):
+    calls = []
+    monkeypatch.setattr(window, 'launch', lambda *args, **kwargs: calls.append((args, kwargs)))
+    window.add_text('192.0.2.0/24')
+    window.port.setValue(8111)
+
+    window.check_classic()
+    args, kwargs = calls.pop()
+    assert args[0] == ['10.0.0.1/32']
+    assert args[1].port == 3128
+    assert kwargs['quick'] == 'classic'
+
+    window.find_available()
+    args, kwargs = calls.pop()
+    assert args[0] == ['10.133.51.0/24', '192.0.2.0/24']
+    assert args[1].port == 8111
+    assert kwargs['quick'] == 'first'
+
+    window.primary.setEditText('192.0.2.42')
+    window.save_parameters()
+    window.find_available()
+    args, _ = calls.pop()
+    assert args[0] == ['192.0.2.0/24']
+
+
+def test_mobile_preset_and_manual_override(window):
+    window.routes.mobile.setChecked(True)
+    window.routes.direct.setPlainText('cdns.yandex.ru')
+    window.routes.overrides['yandex.ru'] = {'id': 42, 'name': 'Прокси'}
+    policy = window.routes.policy()
+    assert len(policy) > 800
+    assert policy['yandex.ru'] == 42
+    assert 'cdns.yandex.ru' not in policy
+    assert policy['ozon.ru'] == -2
+
+
+def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
+    monkeypatch.setattr(window.routes, 'refresh', lambda: None)
+    APP.clipboard().setText("export THRONE_ADDR='127.0.0.1:19095'\nexport THRONE_KEY='synthetic-key'")
+    window.routes.paste_api()
+    assert window.routes.client_options() == ('127.0.0.1:19095', 'synthetic-key')
+    assert 'synthetic-key' not in open(window.settings.fileName(), encoding='utf-8').read()
+    APP.clipboard().clear()
