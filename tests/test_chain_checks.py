@@ -7,11 +7,12 @@ from netscan.chain_checks import Unsupported, build_payload, check_exit
 
 def test_native_xray_config_keeps_hop_order_and_input_intact():
     node = {'protocol': 'vless', 'settings': {'address': 'vpn.example', 'port': 443},
-            'streamSettings': {'network': 'xhttp', 'security': 'reality'}}
+            'streamSettings': {'network': 'xhttp', 'security': 'reality', 'finalmask': {'tcp': [{'type': 'fragment'}]}}}
     cfg, = json.loads(build_payload(node, {'address': '127.0.0.1', 'port': 1234}, 'VPN'))
     exit_node, first = cfg['outbounds']
     assert exit_node['streamSettings']['sockopt']['dialerProxy'] == first['tag']
     assert first['protocol'] == 'http'
+    assert exit_node['streamSettings']['finalmask'] == node['streamSettings']['finalmask']
     assert 'sockopt' not in node['streamSettings']
 
 

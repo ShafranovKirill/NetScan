@@ -32,8 +32,12 @@ def build_payload(node, first_hop, label):
         if transport not in ('raw', 'tcp', 'ws', 'grpc', 'httpupgrade', 'xhttp'):
             raise Unsupported('Транспорт требует другой схемы подключения')
         xhttp = stream.get('xhttpSettings', {})
+        mask = stream.get('finalmask', {})
+        only_keys(mask, 'tcp')
+        if not isinstance(mask.get('tcp', []), list):
+            raise Unsupported('Некорректный транспорт TCP')
         if (xhttp.get('downloadSettings') or xhttp.get('extra', {}).get('downloadSettings')
-                or stream.get('finalmask') or 'h3' in stream.get('tlsSettings', {}).get('alpn', [])):
+                or 'h3' in stream.get('tlsSettings', {}).get('alpn', [])):
             raise Unsupported('Дополнительный транспорт требует отдельной проверки пути')
         stream.setdefault('sockopt', {})['dialerProxy'] = 'academic'
         vpn['tag'] = 'vpn'
@@ -140,8 +144,14 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
             except (KeyError, Unsupported):
                 progress(prefix, 'Параметры узла не поддерживаются', '')
                 continue
-            profile_id = import_payload(client, temporary, payload)
-            exit_ip = check_exit(client, profile_id, stop)
+            try:
+                profile_id = import_payload(client, temporary, payload)
+                exit_ip = check_exit(client, profile_id, stop)
+            except ThroneError as exc:
+                if stop.is_set():
+                    break
+                progress(prefix, str(exc), '')
+                continue
             progress(prefix, exit_ip or 'Нет ответа', payload if exit_ip else '')
     finally:
         active = client.request('GET', 'status').get('profile') or {}
