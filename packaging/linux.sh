@@ -16,7 +16,7 @@ cp build/icons/netscan.png build/root/usr/share/icons/hicolor/256x256/apps/
 for kind in deb rpm; do
   extra=()
   if [ "$kind" = deb ]; then
-    extra=(--depends "libc6 >= $GLIBC_MIN" --depends libxcb-cursor0 --depends libxkbcommon-x11-0 --depends libegl1 --depends libgl1 --depends libglib2.0-0 --depends libfontconfig1 --depends libdbus-1-3)
+    extra=(--depends "libc6 >= $GLIBC_MIN" --depends libxcb-cursor0 --depends libxcb-icccm4 --depends libxcb-keysyms1 --depends libxcb-randr0 --depends libxcb-shape0 --depends libxcb-xfixes0 --depends libxcb-sync1 --depends libx11-xcb1 --depends libxkbcommon-x11-0 --depends libopengl0 --depends libegl1 --depends libgl1 --depends libglib2.0-0 --depends libfontconfig1 --depends libdbus-1-3)
   else
     extra=(--depends "glibc >= $GLIBC_MIN" --depends xcb-util-cursor --depends libxkbcommon-x11 --depends mesa-libEGL --depends mesa-libGL --depends glib2 --depends fontconfig --depends dbus-libs)
   fi

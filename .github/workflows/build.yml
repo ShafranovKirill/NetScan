@@ -82,7 +82,14 @@ jobs:
           timeout 30s env QT_QPA_PLATFORM=offscreen NETSCAN_SMOKE_TEST=1 /usr/bin/netscan
           sudo apt-get remove -y netscan
           timeout 30s env QT_QPA_PLATFORM=offscreen NETSCAN_SMOKE_TEST=1 APPIMAGE_EXTRACT_AND_RUN=1 ./release/*.AppImage
-          sha256sum release/* > release/SHA256SUMS-linux.txt
+          (cd release && sha256sum ./*.deb ./*.rpm ./*.AppImage > SHA256SUMS-linux.txt)
+      - name: Launch installed app on Debian 12
+        run: |
+          docker run --rm -v "$PWD/release:/packages:ro" debian:bookworm-slim sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends /packages/*.deb xvfb xauth
+            QT_QPA_PLATFORM=xcb NETSCAN_SMOKE_TEST=1 timeout 40s xvfb-run -a /usr/bin/netscan
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: NetScan-linux
@@ -125,7 +132,7 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP "NetScan-installed"
           $process = Start-Process $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"") -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer failed" }
-          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_QPA_PLATFORM = "windows"
           $env:NETSCAN_SMOKE_TEST = "1"
           $process = Start-Process "$target/NetScan.exe" -PassThru
           if (!$process.WaitForExit(30000)) { $process.Kill(); throw "Installed application did not exit" }
