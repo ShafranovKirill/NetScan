@@ -51,6 +51,7 @@ QListWidget#navigation::item:selected { background: #343539; color: #fff; }
 QFrame#connectionStep { background: #222327; border: 1px solid #37383d; border-radius: 12px; }
 QLabel#stepHeading { font-size: 15px; font-weight: 600; }
 QLabel#serverAddress { font-family: "Noto Sans Mono", monospace; font-size: 31px; font-weight: 600; }
+QLabel#historyPath { font-size: 15px; color: #d7d9de; }
 QLabel#vpnName { font-size: 25px; font-weight: 600; }
 QFrame#connectionStep QLabel { background: transparent; }
 QPushButton#primary { border: 1px solid #dadbe1; background: #cdd0d6; color: #18191c;

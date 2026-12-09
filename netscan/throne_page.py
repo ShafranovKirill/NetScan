@@ -76,7 +76,7 @@ class ThronePage(QWidget):
         layout.addWidget(self.status)
         layout.addWidget(window.routes.api_controls)
         actions = QHBoxLayout()
-        actions.addWidget(window.button('Вернуть обычное подключение', lambda: window.connection_panel.restore_original()))
+        actions.addWidget(window.button('Вернуться к прежнему подключению', lambda: window.connection_panel.restore_original()))
         actions.addWidget(window.button('Убрать добавленное NetScan', self.preview_reset))
         actions.addStretch()
         layout.addLayout(actions)

@@ -153,3 +153,27 @@ def test_rebind_rolls_back_rule_if_restart_fails():
         Throne.rebind_route(API(), {'id': 42}, 'new', lambda: 10, 8)
     assert [r['attributes']['outbound'] for r in writes[0]['rules']] == [10, 7]
     assert writes[-1] == original
+
+
+def test_history_recovers_previous_version_and_preserves_last_connection(tmp_path):
+    import json
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QWidget
+    from netscan.connection_ui import ConnectionPanel
+
+    app = QApplication.instance() or QApplication([])
+    parent = QWidget()
+    parent.settings = QSettings(str(tmp_path / 'history.ini'), QSettings.Format.IniFormat)
+    parent.settings.setValue('connection/original', json.dumps({'instance': 'api-A', 'applied': {'profile': 3, 'tun': True}}))
+    panel = ConnectionPanel(parent)
+    panel.recover_last_connection([{'id': 3, 'name': 'Чужой профиль'}], 'api-B')
+    assert 'Чужой профиль' not in panel.last_path.text()
+    panel.recover_last_connection([{'id': 3, 'name': 'Моя цепочка'}], 'api-A')
+    assert 'Моя цепочка' in panel.last_path.text()
+    assert 'TUN' in panel.last_path.text()
+    parent.settings.remove('connection/original')
+    reopened = ConnectionPanel(parent)
+    assert reopened.last_path.text() == panel.last_path.text()
+    reopened.set_chain(7, 'Готовый профиль', 'xray')
+    assert reopened.chain_id == 7 and reopened.native_id is None
+    parent.close()

@@ -292,7 +292,7 @@ class RoutesPage(QWidget):
     def policy_applier(self, policy):
         from netscan.connection_ui import http_profile
         address = self.window.connection_panel.address
-        native_id = self.window.connection_panel.chain_id
+        native_id = self.window.connection_panel.native_id
         options = self.window.options()
         credentials = self.window.include_credentials.isChecked()
 

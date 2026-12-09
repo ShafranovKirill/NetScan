@@ -3,7 +3,7 @@ import ipaddress
 import threading
 
 import httpx
-from PySide6.QtCore import QThreadPool, QTimer, Signal
+from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 from qfluentwidgets import PushButton
 
@@ -68,7 +68,9 @@ class HomeStatus(QWidget):
         self.stop = threading.Event()
         self.label = QLabel('Состояние подключения пока неизвестно')
         self.label.setWordWrap(True)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.speed = PushButton('Проверить скорость')
+        self.speed.setToolTip('Измерить скорость действующего подключения')
         self.speed.setEnabled(False)
         self.speed.clicked.connect(lambda: self.refresh(speed=True))
         row = QHBoxLayout(self)
@@ -92,7 +94,7 @@ class HomeStatus(QWidget):
         window = self.panel.window
         address = self.panel.address
         api = window.routes.client_options()
-        native_id = self.panel.chain_id
+        native_id = self.panel.native_id
         options = window.options()
         options.request_timeout = 3
         self.busy = True
@@ -178,5 +180,5 @@ class HomeStatus(QWidget):
                 self.panel.active_id = active_id
                 self.panel.update_targets()
             self.panel.source_hint.setText(source or 'Доступность неизвестна')
-            self.label.setText(message)
+            self.label.setText('Сейчас: ' + message)
             self.speed.setEnabled(measurable)

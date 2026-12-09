@@ -98,3 +98,9 @@ The full-height Home page offers a source picker with automatic discovery in the
 On feat/native-chain-control, Home selects existing Throne Chain Proxy profiles that start with the chosen HTTP source. Turning VPN off switches to its HTTP hop. The global NetScan rules profile directs the selected RU domains and allowlist networks to that hop, and other destinations use the active profile. The source picker checks classic first. Subscription tests show individual outcomes and create only temporary diagnostic profiles. Home reads the live Throne inbound to check internet and download speed. The Linux launcher uses the installed desktop application's data directory.
 
 Validated the desktop API can read the existing HTTP → Xray VLESS chain. Isolated Throne 1.4.1 traffic checks covered the academic domain, its subdomain and the default outbound. The user's live TUN was not switched.
+
+## 2026-12-09 · Two VPN setup options (0.8.0)
+
+The VPN dialog can edit an explicitly selected native Chain Proxy in place or generate a separate verified Xray profile. The native base preference is scoped to the connected Throne API instance. Home remembers the last successful NetScan activation, shows live connection status and speed in the same card, and offers restoration of the pre-NetScan connection below. Existing saved native selections remain supported.
+
+Tested both paths on isolated Throne 1.4.1 with loopback HTTP hops and an independent destination. The native config readback confirmed the selected order, a failed replacement restored it, and the generated Xray profile carried an HTTP request through the running Throne listener. The user's live chain was not edited.

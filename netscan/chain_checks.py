@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHeaderView, QHBoxLay
 from netscan.throne import Throne, ThroneError
 
 
+XRAY_NODE_TYPES = frozenset(('vless', 'trojan', 'xrayvless', 'http', 'socks', 'socks5'))
+
+
 class Unsupported(ValueError):
     pass
 
@@ -137,6 +140,52 @@ def check_exit(client, profile_id, stop):
     return f'Доступен · {latency} мс' if isinstance(latency, int) and latency > 0 else ''
 
 
+def create_xray_profile(client, source_id, node_id, stop):
+    """Persist the imported profile only after its complete two-hop path passes."""
+    if stop.is_set():
+        raise ThroneError('Создание отменено.')
+    profiles = {p['id']: p for p in client.profiles()}
+    source, node = profiles.get(source_id), profiles.get(node_id)
+    if not source or source['type'] != 'http' or source_id == node_id:
+        raise ThroneError('Выберите отдельный HTTP-профиль для источника интернета.')
+    if not node or node['type'] not in XRAY_NODE_TYPES:
+        raise ThroneError('Этот профиль VPN нельзя собрать в Xray.')
+    source_cfg = client.request('GET', f'profiles/{source_id}/config')['outbound']
+    node_cfg = client.request('GET', f'profiles/{node_id}/config')['outbound']
+    name = f'{node["name"]} через {source["address"]}'
+    try:
+        only_keys(source_cfg, 'type tag server server_port username password')
+        hop = {'address': source_cfg['server'], 'port': source_cfg['server_port']}
+        if source_cfg.get('username'):
+            hop['users'] = [{'user': source_cfg['username'], 'pass': source_cfg.get('password', '')}]
+        payload = build_payload(node_cfg, hop, name)
+    except Unsupported as exc:
+        raise ThroneError(str(exc)) from None
+    except (ValueError, KeyError, TypeError):
+        raise ThroneError('Параметры профиля не поддерживаются в Xray.') from None
+
+    groups = client.request('GET', 'groups')['groups']
+    group_name = 'NetScan — цепочки'
+    group = next((g for g in groups if g['name'] == group_name
+                  and not g.get('subscription') and not g.get('archived')), None)
+    if group is None:
+        group = client.request('POST', 'groups', {'name': group_name})['group']
+    profile_id = import_payload(client, group['id'], payload)
+    try:
+        verified = check_exit(client, profile_id, stop)
+        if stop.is_set():
+            raise ThroneError('Создание отменено.')
+        if not verified:
+            raise ThroneError('Xray не подтвердил доступ в интернет через выбранный источник.')
+    except Exception:
+        active = client.request('GET', 'status').get('profile') or {}
+        if active.get('id') == profile_id:
+            raise ThroneError('Профиль выбран в Throne во время проверки. Отключите его перед удалением.') from None
+        client.request('DELETE', 'profiles', {'profiles': [profile_id]})
+        raise
+    return profile_id, name
+
+
 def group_catalog(client, group_id):
     groups = {g['id']: (g['name'] if g.get('subscription') else f"Локальные профили · {g['name']}") for g in client.request('GET', 'groups')['groups']
               if not g.get('archived')
@@ -171,7 +220,7 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
                 break
             name = node['name']
             prefix = f'{group_name} · {name} (#{node["id"]})'
-            if node['type'] not in ('vless', 'trojan', 'xrayvless', 'http', 'socks', 'socks5'):
+            if node['type'] not in XRAY_NODE_TYPES:
                 udp_node = node['type'] in ('hysteria', 'hysteria2', 'tuic', 'wireguard')
                 progress(prefix, 'Нужен UDP, HTTP CONNECT поддерживает TCP' if udp_node else 'Протокол не поддерживается', False)
                 continue

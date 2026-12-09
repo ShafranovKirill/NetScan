@@ -60,3 +60,45 @@ def test_unavailable_ip_service_falls_back_to_test_url_on_same_profile():
     client = Client()
     assert check_exit(client, 9, None) == 'Доступен · 41 мс'
     assert client.kinds == ['ip', 'latency']
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_ready_xray_uses_selected_http_and_removes_failed_import(monkeypatch, verified):
+    import threading
+    from netscan import chain_checks as checks
+
+    class API:
+        deleted = []
+
+        def profiles(self):
+            return [{'id': 8, 'type': 'http', 'address': '192.0.2.1:3128'},
+                    {'id': 9, 'type': 'xrayvless', 'name': 'VPN'}]
+
+        def request(self, method, path, body=None):
+            if path == 'profiles/8/config':
+                return {'outbound': {'type': 'http', 'server': '192.0.2.1', 'server_port': 3128,
+                                     'username': 'demo', 'password': 'fixture'}}
+            if path == 'profiles/9/config':
+                return {'outbound': {'protocol': 'vless', 'settings': {'address': 'vpn.example'}}}
+            if path == 'groups':
+                return {'groups': [{'id': 3, 'name': 'NetScan — цепочки'}]}
+            if path == 'status':
+                return {}
+            assert method == 'DELETE' and path == 'profiles'
+            self.deleted.extend(body['profiles'])
+
+        def run(self, *args, data):
+            outbound, hop = json.loads(data)[0]['outbounds']
+            assert outbound['streamSettings']['sockopt']['dialerProxy'] == hop['tag']
+            assert hop['settings']['servers'][0]['users'][0]['user'] == 'demo'
+            return {'imported': 1, 'profile_ids': [11]}
+
+    api = API()
+    monkeypatch.setattr(checks, 'check_exit', lambda client, ident, stop: verified and ident == 11)
+    if verified:
+        assert checks.create_xray_profile(api, 8, 9, threading.Event()) == (11, 'VPN через 192.0.2.1:3128')
+        assert not api.deleted
+    else:
+        with pytest.raises(checks.ThroneError):
+            checks.create_xray_profile(api, 8, 9, threading.Event())
+        assert api.deleted == [11]
