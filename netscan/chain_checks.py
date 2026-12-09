@@ -7,7 +7,9 @@ import time
 from uuid import uuid4
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
+from netscan.appearance import ChoiceBox as QComboBox
+from qfluentwidgets import LineEdit, PushButton as QPushButton
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QVBoxLayout
 
 from netscan.core import test_proxy
 from netscan.throne import Throne, ThroneError
@@ -118,7 +120,7 @@ def subscription_nodes(client, group_id):
     return [(p, groups[p['group']]) for p in client.profiles() if p['group'] in groups]
 
 
-def verify_group(client, group_id, address, options, include_credentials, stop, progress):
+def verify_group(client, group_id, address, options, include_credentials, stop, progress, node_ids=None):
     host, port = address.rsplit(':', 1)
     options.port = int(port)
     result = test_proxy(host, host + '/32', options)
@@ -130,6 +132,8 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
             raise ThroneError('Для авторизации включите передачу логина и пароля в настройках экспорта.')
         hop['users'] = [{'user': options.username, 'pass': options.password}]
     nodes = subscription_nodes(client, group_id)
+    if node_ids is not None:
+        nodes = [(p, group) for p, group in nodes if p["id"] in node_ids]
     if not nodes:
         raise ThroneError('В подписке нет узлов.')
     if stop.is_set():
@@ -176,8 +180,9 @@ class ChainDialog(QDialog):
         self.fixed_hop = first_hop
         self.selection = None
         self.rows = {}
+        self.node_ids = {}
         self.setWindowTitle('Проверить VPN через академический прокси')
-        self.resize(540, 360)
+        self.resize(650, 485)
         layout = QVBoxLayout(self)
         self.hop = QComboBox()
         for address in dict.fromkeys(['10.0.0.1:3128', *(r.address for r in window.results if r.working)]):
@@ -187,6 +192,15 @@ class ChainDialog(QDialog):
         self.hop.setCurrentText(first_hop or window.settings.value('chain/first_hop', '10.0.0.1:3128'))
         self.hop.setEnabled(first_hop is None)
         layout.addWidget(self.hop)
+        filters = QHBoxLayout()
+        self.search = LineEdit()
+        self.search.setPlaceholderText('Найти узел по названию')
+        filters.addWidget(self.search, 1)
+        self.groups = QComboBox()
+        self.groups.addItem('Все подписки')
+        self.groups.setVisible(group_id is None)
+        filters.addWidget(self.groups)
+        layout.addLayout(filters)
         self.list = QListWidget()
         layout.addWidget(self.list)
         self.note = QLabel('Рабочая цепочка должна вернуть внешний IP через выбранный прокси.')
@@ -210,14 +224,32 @@ class ChainDialog(QDialog):
         self.row_ready.connect(self.show_row)
         self.list.currentRowChanged.connect(self.update_buttons)
         self.hop.currentTextChanged.connect(self.change_hop)
+        self.search.textChanged.connect(self.filter_nodes)
+        self.groups.currentIndexChanged.connect(self.filter_nodes)
         opts = window.routes.client_options()
         def loaded(nodes):
             self.finish('Запустите проверку через выбранный прокси.')
             for node, group_name in nodes:
-                self.show_row(f'{group_name} · {node["name"]} (#{node["id"]})', 'Не проверен', '')
+                name = f'{group_name} · {node["name"]} (#{node["id"]})'
+                self.node_ids[name] = (node['group'], node['id'])
+                self.show_row(name, 'Не проверен', '')
+                if self.groups.findData(node['group']) < 0:
+                    self.groups.addItem(group_name, node['group'])
+            self.filter_nodes()
         if window.run_task(lambda: subscription_nodes(Throne(*opts), group_id), loaded, self.finish):
             self.busy = True
             self.update_buttons()
+
+    def filter_nodes(self, *_):
+        group = self.groups.currentData()
+        search = self.search.text().strip().casefold()
+        for name, row in self.rows.items():
+            hidden = (group is not None and self.node_ids[name][0] != group) or search not in name.casefold()
+            self.list.item(row).setHidden(hidden)
+        self.update_buttons()
+
+    def visible_ids(self):
+        return {self.node_ids[name][1] for name, row in self.rows.items() if not self.list.item(row).isHidden()}
 
     def change_hop(self, address):
         if self.fixed_hop is None:
@@ -229,12 +261,16 @@ class ChainDialog(QDialog):
 
     def update_buttons(self, *_):
         row = self.list.currentRow()
-        self.add.setEnabled(not self.busy and row >= 0 and bool(self.payloads[row]))
-        self.start.setEnabled(not self.busy)
+        self.add.setEnabled(not self.busy and row >= 0 and not self.list.item(row).isHidden() and bool(self.payloads[row]))
+        self.start.setEnabled(not self.busy and bool(self.visible_ids()))
+        self.groups.setEnabled(not self.busy)
+        self.search.setEnabled(not self.busy)
         self.cancel.setEnabled(self.busy)
         self.hop.setEnabled(not self.busy and self.fixed_hop is None)
 
     def show_row(self, name, status, payload):
+        if name not in self.node_ids:
+            return  # The subscription changed after the list was loaded.
         if name in self.rows:
             row = self.rows[name]
             self.payloads[row] = payload
@@ -256,9 +292,10 @@ class ChainDialog(QDialog):
         credentials = self.window.include_credentials.isChecked()
         address = self.hop.currentText()
         self.stop.clear()
+        selected_ids = self.visible_ids()
 
         def run():
-            verify_group(Throne(*opts), self.group_id, address, probe, credentials, self.stop, self.row_ready.emit)
+            verify_group(Throne(*opts), self.group_id, address, probe, credentials, self.stop, self.row_ready.emit, selected_ids)
 
         if self.window.run_task(run, lambda _: self.finish('Проверка завершена.'), self.finish):
             self.busy = True

@@ -26,3 +26,7 @@ archive tools. Full upstream sources and modification instructions are available
 at the links above; NetScan does not modify these dependencies.
 
 - Mobile domain whitelist: MIT, hxehex.real — https://github.com/hxehex/russia-mobile-internet-whitelist/tree/fad3653ebd4b212643774a4d10af3eb33838e4ff
+
+- PySide6-Fluent-Widgets 1.11.3 (GPLv3), [upstream source](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/tree/d6f5a01f7f3fe285c6900e476349467810267839).
+- PySideSix-Frameless-Window (LGPLv3), [upstream source](https://github.com/zhiyiYo/PyQt-Frameless-Window/tree/PySide6).
+- darkdetect (BSD-3-Clause), [upstream source](https://github.com/albertosottile/darkdetect).

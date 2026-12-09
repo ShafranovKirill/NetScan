@@ -5,10 +5,12 @@ import json
 import os
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
                                QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget)
+                               QListWidget, QPlainTextEdit, QVBoxLayout, QWidget)
 
+from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox as QSpinBox
+from netscan.appearance import ChoiceBox as QComboBox
 from netscan.preferences import load_throne_key, save_throne_key
 from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, load_mobile_domains, normalize_domain
 
@@ -44,11 +46,17 @@ class RoutesPage(QWidget):
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText('Ключ из настроек интеграции Throne')
-        api.addRow('Порт API Throne', self.api_port)
+        manual = QWidget()
+        manual_form = QFormLayout(manual)
+        manual_form.setContentsMargins(0, 0, 0, 0)
+        manual_form.addRow('Порт API Throne', self.api_port)
+        manual.hide()
+        api.addRow(window.button('Ввести порт и ключ вручную', lambda: manual.setVisible(manual.isHidden())))
+        api.addRow(manual)
         key_controls = QHBoxLayout()
         key_controls.addWidget(self.key, 1)
         key_controls.addWidget(window.button('Запомнить ключ', self.remember_api))
-        api.addRow('Ключ API', key_controls)
+        manual_form.addRow('Ключ API', key_controls)
         self.api_state = QLabel()
         self.api_state.setWordWrap(True)
         api.addRow(window.button('Проверить подключение', self.refresh), self.api_state)
@@ -63,8 +71,6 @@ class RoutesPage(QWidget):
         self.status.setWordWrap(True)
         connection = QHBoxLayout()
         connection.addWidget(self.status, 1)
-        connection.addWidget(window.button('Настройки Throne', lambda: (window.nav.setCurrentRow(window.pages.count() - 1), api_box.show())))
-        connection.addWidget(window.button('Проверить Throne', self.refresh))
         layout.addLayout(connection)
 
         presets = QHBoxLayout()

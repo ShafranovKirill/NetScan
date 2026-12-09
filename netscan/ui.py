@@ -5,16 +5,20 @@ import ipaddress
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from PySide6.QtCore import Qt, QSettings, QThread, Signal, QTimer, QRegularExpression
-from PySide6.QtGui import QColor, QIcon, QRegularExpressionValidator, QPalette
-from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPushButton,
-    QLineEdit, QListWidget, QAbstractItemView, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QHBoxLayout, QFormLayout, QSpinBox, QDoubleSpinBox, QSplitter,
-    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QCheckBox, QStackedWidget, QFrame, QMenu, QComboBox, QScrollArea)
+from PySide6.QtCore import Qt, QSize, QSettings, QThread, Signal, QTimer, QRegularExpression
+from PySide6.QtGui import QPixmap, QIcon, QRegularExpressionValidator, QColor
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel,
+    QListWidget, QAbstractItemView, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QHBoxLayout, QFormLayout, QSplitter,
+    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QTabWidget, QStackedWidget, QFrame, QMenu, QComboBox, QScrollArea)
+from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinBox, FluentIcon,
+                            LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
+from netscan.appearance import RouteSwitch, apply_theme
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS,
                           proxy_download_speed)
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.routes_ui import RoutesPage
+from netscan.throne_page import ThronePage
 from netscan.subscriptions import SubscriptionsPage
 from netscan.connection_ui import ConnectionPanel
 from netscan.throne import Throne, ThroneError
@@ -63,7 +67,7 @@ class Task(QThread):
             self.work = None
 
 
-HOME, SCAN, SUBNETS, ROUTES, SUBSCRIPTIONS, SETTINGS = range(6)
+HOME, SCAN, ROUTES, SUBSCRIPTIONS, THRONE = range(5)
 
 
 class Window(QMainWindow):
@@ -84,16 +88,25 @@ class Window(QMainWindow):
         self.throne_previous.connect(self.save_previous_route)
         self.results = []
         self.last_summary = ''
-        icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).parent.parent / 'packaging'))
-        self.setWindowIcon(QIcon(str(icon_root / 'netscan.png')))
+        self.setWindowIcon(QIcon(str(Path(__file__).with_name('data') / 'icon.png')))
         root = QWidget(); self.setCentralWidget(root)
         shell = QHBoxLayout(root); shell.setContentsMargins(0, 0, 0, 0); shell.setSpacing(0)
-        sidebar = QFrame(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(200)
+        sidebar = QFrame(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(208)
         side = QVBoxLayout(sidebar); side.setContentsMargins(16, 24, 16, 18); side.setSpacing(16)
-        brand = QLabel('NetScan'); brand.setObjectName('brand'); side.addWidget(brand)
+        brand = QLabel()
+        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand.setAccessibleName('NetScan')
+        brand.setPixmap(QPixmap(str(Path(__file__).with_name('data') / 'brand.png')).scaled(
+            150, 100, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        side.addWidget(brand)
         self.nav = QListWidget(); self.nav.setObjectName('navigation')
-        self.nav.addItems(['Главная', 'Сканирование', 'Подсети', 'Маршруты', 'Подписки', 'Параметры'])
-        self.nav.setFixedHeight(315); side.addWidget(self.nav)
+        self.nav.addItems(['Главная', 'Сканирование', 'Маршруты', 'Подписки', 'Throne'])
+        self.nav.setIconSize(QSize(18, 18))
+        for index, icon in enumerate((FluentIcon.HOME, FluentIcon.SEARCH, FluentIcon.GLOBE,
+                                      FluentIcon.LIBRARY, FluentIcon.LINK)):
+            self.nav.item(index).setIcon(icon.icon(Theme.DARK))
+            self.nav.item(index).setSizeHint(QSize(160, 43))
+        self.nav.setFixedHeight(252); side.addWidget(self.nav)
         side.addStretch()
         self.queue_summary = QLabel(); self.queue_summary.setObjectName('muted'); self.queue_summary.setWordWrap(True)
         side.addWidget(self.queue_summary)
@@ -106,11 +119,18 @@ class Window(QMainWindow):
 
         home_page = QWidget()
         home = QVBoxLayout(home_page)
-        home.addWidget(self.heading('Главная'))
+        home_header = QHBoxLayout()
+        home_header.addWidget(self.heading('Главная'), 1)
+        home.addLayout(home_header)
         home.setSpacing(16)
-        diagnostics_title = QLabel('Проверка прокси')
-        diagnostics_title.setObjectName('sectionTitle')
-        home.addWidget(diagnostics_title)
+        diagnostics = QWidget()
+        diagnostic_layout = QVBoxLayout(diagnostics)
+        diagnostic_layout.setContentsMargins(0, 3, 0, 0)
+        diagnostics_title = self.button('Проверка сети', lambda: diagnostics.setVisible(diagnostics.isHidden()))
+        diagnostics.hide()
+        diagnostics_title.setIcon(FluentIcon.SEARCH.icon(Theme.DARK))
+        home.addWidget(diagnostics_title, alignment=Qt.AlignmentFlag.AlignLeft)
+        home.addWidget(diagnostics)
         home_controls = QHBoxLayout()
         self.classic = self.button('Проверить классический прокси', self.check_classic)
         self.classic.setToolTip('Одна проверка HTTP-прокси 10.0.0.1:3128')
@@ -120,19 +140,30 @@ class Window(QMainWindow):
         home_controls.addWidget(self.classic)
         home_controls.addWidget(self.find_first)
         home_controls.addStretch()
-        home.addLayout(home_controls)
+        diagnostic_layout.addLayout(home_controls)
         self.home_result = QLabel()
         self.home_result.setWordWrap(True)
         self.home_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        home.addWidget(self.home_result)
+        diagnostic_layout.addWidget(self.home_result)
         self.home_priority = QLabel()
         self.home_priority.setObjectName('muted')
-        home.addWidget(self.home_priority)
+        diagnostic_layout.addWidget(self.home_priority)
         home.addStretch()
         self.pages.addWidget(home_page)
 
         scan_page = QWidget(); scan = QVBoxLayout(scan_page); scan.setContentsMargins(0, 0, 0, 0); scan.setSpacing(16)
-        scan.addWidget(self.heading('Сканирование'))
+        scan_shell = QWidget()
+        scan_frame = QVBoxLayout(scan_shell)
+        scan_header = QHBoxLayout()
+        scan_header.addWidget(self.heading('Сканирование'), 1)
+        self.scan_connect = self.button('Подключить Throne', lambda: self.throne_page.open_connection())
+        self.scan_connect.hide()
+        scan_header.addWidget(self.scan_connect)
+        scan_frame.addLayout(scan_header)
+        self.scan_tabs = QTabWidget()
+        self.scan_tabs.setDocumentMode(True)
+        scan_frame.addWidget(self.scan_tabs, 1)
+        self.pages.addWidget(scan_shell)
         self.scan_all = QCheckBox('Включить остальные подсети из очереди')
         self.scan_all.setChecked(self.settings.value('scan_all', False, type=bool))
         self.scan_all.toggled.connect(lambda value: self.settings.setValue('scan_all', value))
@@ -183,10 +214,9 @@ class Window(QMainWindow):
         share_options.addWidget(self.apply_on_import)
         share_options.addStretch()
         scan.addLayout(share_options)
-        self.pages.addWidget(scan_page)
+        self.scan_tabs.addTab(scan_page, 'Результаты')
 
         subnet_page = QWidget(); subnet = QVBoxLayout(subnet_page); subnet.setContentsMargins(0, 0, 0, 0); subnet.setSpacing(16)
-        subnet.addWidget(self.heading('Подсети'))
         subtitle = QLabel('Верхние строки проверяются первыми. Перетаскивайте их, чтобы изменить порядок.'); subtitle.setObjectName('muted'); subtitle.setWordWrap(True); subnet.addWidget(subtitle)
         self.config = QWidget(); box = QVBoxLayout(self.config); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(12)
         entry_labels = QHBoxLayout(); entry_labels.addWidget(QLabel('IPv4-адрес'), 1); mask_label = QLabel('Маска'); mask_label.setFixedWidth(90); entry_labels.addWidget(mask_label); entry_labels.addSpacing(192); box.addLayout(entry_labels)
@@ -220,7 +250,7 @@ class Window(QMainWindow):
         row.addWidget(self.button('↓ Ниже', lambda: self.move(1)))
         row.addWidget(self.button('Удалить', self.remove)); row.addStretch()
         row.addWidget(self.button('Импорт .txt', self.import_networks)); box.addLayout(row)
-        subnet.addWidget(self.config, 1); self.pages.addWidget(subnet_page)
+        subnet.addWidget(self.config, 1); self.scan_tabs.addTab(subnet_page, 'Подсети')
 
         self.routes = RoutesPage(self)
         self.pages.addWidget(self.routes)
@@ -228,7 +258,6 @@ class Window(QMainWindow):
         self.pages.addWidget(self.subscriptions)
 
         params_page = QWidget(); params_layout = QVBoxLayout(params_page); params_layout.setContentsMargins(0, 0, 0, 0); params_layout.setSpacing(20)
-        params_layout.addWidget(self.heading('Параметры'))
         self.params = QWidget(); form = QFormLayout(self.params); form.setContentsMargins(0, 0, 0, 0); form.setHorizontalSpacing(28); form.setVerticalSpacing(14)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.port = QSpinBox(); self.port.setRange(1, 65535); self.port.setValue(3128)
@@ -267,15 +296,17 @@ class Window(QMainWindow):
                                 alignment=Qt.AlignmentFlag.AlignLeft)
         params_layout.addStretch()
         params_layout.addWidget(self.button('Сохранить параметры', self.save_parameters), alignment=Qt.AlignmentFlag.AlignLeft)
-        params_layout.addWidget(self.routes.api_controls)
         self.settings_notice = QLabel(''); self.settings_notice.setObjectName('muted'); params_layout.addWidget(self.settings_notice)
         settings_scroll = QScrollArea()
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
         settings_scroll.setWidget(params_page)
-        self.pages.addWidget(settings_scroll)
+        self.scan_tabs.addTab(settings_scroll, 'Параметры')
+        self.throne_page = ThronePage(self)
+        self.pages.addWidget(self.throne_page)
+        self.startup_checked = False
 
-        self.state = QLabel('Готово'); self.state.setObjectName('muted'); content_layout.addWidget(self.state)
+        self.state = QLabel(''); self.state.setObjectName('muted'); content_layout.addWidget(self.state)
         self.progress = QProgressBar(); self.progress.setRange(0, 100); self.progress.setValue(0); self.progress.setFixedHeight(8); self.progress.setTextVisible(False); content_layout.addWidget(self.progress)
         controls = QHBoxLayout()
         self.start = self.button('Начать поиск', self.start_scan); self.start.setObjectName('primary')
@@ -286,11 +317,20 @@ class Window(QMainWindow):
         self.nav.currentRowChanged.connect(self.change_page)
         self.connection_panel = ConnectionPanel(self)
         self.connection_panel.layout().setContentsMargins(22, 18, 22, 20)
-        self.connection_panel.layout().setSpacing(13)
+        self.connection_panel.layout().setSpacing(15)
+        profile_title = QLabel('Профиль по умолчанию')
+        profile_title.setObjectName('profileTitle')
+        self.connection_panel.layout().insertWidget(0, profile_title)
+        self.connection_panel.mode.setFixedWidth(158)
+        self.connection_panel.mode.setToolTip('Способ подключения')
+        self.connection_panel.mode.setAccessibleName('Способ подключения')
+        home_header.addWidget(self.connection_panel.mode)
         home.insertWidget(1, self.connection_panel)
-        self.ru_switch = QCheckBox('RU-сервисы напрямую')
+        self.ru_switch = RouteSwitch()
+        self.ru_switch.setOnText('RU-сервисы напрямую')
+        self.ru_switch.setOffText('RU-сервисы напрямую')
         self.ru_switch.setObjectName('routeSwitch')
-        self.ru_switch.clicked.connect(self.toggle_home_routes)
+        self.ru_switch.checkedChanged.connect(self.toggle_home_routes)
         home.insertWidget(2, self.ru_switch)
         self.nav.setCurrentRow(HOME)
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
@@ -329,8 +369,9 @@ class Window(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.nav.currentRow() == HOME and os.environ.get('NETSCAN_SMOKE_TEST') != '1':
-            QTimer.singleShot(0, self.connection_panel.refresh)
+        if not self.startup_checked and os.environ.get('NETSCAN_SMOKE_TEST') != '1':
+            self.startup_checked = True
+            QTimer.singleShot(0, self.throne_page.startup)
 
     def toggle_home_routes(self, checked):
         self.ru_switch.setChecked(self.routes.applied_basic())
@@ -484,7 +525,7 @@ class Window(QMainWindow):
 
     def refresh_queue(self):
         number = self.networks.count()
-        self.queue_summary.setText(f'В очереди: {number} подсетей\nПорт {self.port.value()}')
+        self.queue_summary.setText(f'Подсетей в очереди · {number}')
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
         self.scan_scope.setText(f'Основная подсеть  {priority}')
         self.home_priority.setText(f'Первая подсеть быстрого поиска — {priority}')
@@ -603,7 +644,8 @@ class Window(QMainWindow):
         if (self.worker and self.worker.isRunning()) or self.task_running():
             return
         if not networks:
-            self.nav.setCurrentRow(SUBNETS)
+            self.nav.setCurrentRow(SCAN)
+            self.scan_tabs.setCurrentIndex(1)
             self.input.setFocus()
             self.state.setText('Добавьте хотя бы одну подсеть или адрес.')
             return
@@ -804,60 +846,9 @@ class Window(QMainWindow):
             self.save()
             event.accept()
 
-
-STYLE = '''
-QWidget { background: #111821; color: #e4eaf1; font-family: "Segoe UI", "Noto Sans", sans-serif; font-size: 13px; }
-QFrame#connectionPanel { background: #192630; border: 1px solid #345047; border-radius: 12px; }
-QFrame#connectionPanel QLabel { background: transparent; color: #b7c8c3; }
-QCheckBox#routeSwitch { font-weight: 600; padding: 10px 0; }
-QCheckBox#routeSwitch::indicator { width: 23px; height: 19px; border-radius: 5px; }
-QLabel#sectionTitle { font-size: 17px; font-weight: 600; padding-top: 12px; }
-QFrame#sidebar { background: #0b1118; border-right: 1px solid #223040; }
-QLabel#brand { background: transparent; color: #e8f5f2; font-size: 25px; font-weight: 700; padding: 0 10px 18px; }
-QLabel#heading { font-size: 25px; font-weight: 600; padding-bottom: 4px; }
-QLabel#muted { color: #8999ac; background: transparent; }
-QLabel#counter { color: #b5c3d1; font-size: 14px; }
-QListWidget#navigation { background: transparent; border: none; outline: none; }
-QListWidget#navigation::item { padding: 12px 14px; margin: 3px 0; border-radius: 7px; color: #9caec0; }
-QListWidget#navigation::item:selected { background: #183830; color: #81e3bd; }
-QListWidget#navigation::item:hover { background: #172331; }
-QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: #192430; border: 1px solid #344456; border-radius: 6px; padding: 9px; selection-background-color: #285f51; }
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #62cfa7; }
-QLineEdit[invalid="true"] { border-color: #e5a277; }
-QPushButton { background: #1c2a38; border: 1px solid #344658; border-radius: 6px; padding: 10px 14px; }
-QPushButton:hover { background: #293c4e; }
-QPushButton:disabled { color: #607183; border-color: #283746; }
-QPushButton#primary { background: #6cd6af; border-color: #6cd6af; color: #092b20; font-weight: 700; padding: 11px 24px; }
-QPushButton#primary:hover { background: #90e7c5; }
-QPushButton#primary:disabled { background: #244c40; border-color: #244c40; color: #708e82; }
-QTableWidget { background: #131e29; alternate-background-color: #172431; gridline-color: #263646; border: 1px solid #293a4b; border-radius: 7px; }
-QHeaderView::section { background: #1d2b3a; border: none; color: #a9bacb; padding: 10px 8px; font-weight: 600; }
-QTableWidget::item { padding: 8px 6px; }
-QTableWidget::item:selected { background: #245445; color: white; }
-QProgressBar { background: #22313f; border: none; border-radius: 4px; }
-QProgressBar::chunk { background: #6cd6af; border-radius: 4px; }
-QListWidget#networks { background: #131e29; border: 1px solid #293a4b; border-radius: 7px; outline: none; }
-QListWidget#networks::item { padding: 13px; border-bottom: 1px solid #223141; }
-QListWidget#networks::item:selected { background: #245445; }
-QCheckBox { spacing: 8px; }
-QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #52677c; border-radius: 3px; background: #182430; }
-QCheckBox::indicator:checked { background: #6cd6af; border-color: #6cd6af; }
-QToolTip { background: #223345; border: 1px solid #43576c; color: #e4edf6; }
-'''
-
-
-
 def main():
     app = QApplication(sys.argv)
-    app.setStyle('Fusion')
-    palette = app.palette()
-    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
-        palette.setColor(role, QColor('#e4eaf1'))
-    palette.setColor(QPalette.ColorRole.Base, QColor('#192430'))
-    palette.setColor(QPalette.ColorRole.Button, QColor('#1c2a38'))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor('#245445'))
-    app.setPalette(palette)
-    app.setStyleSheet(STYLE)
+    apply_theme(app)
     window = Window(); window.show()
     if os.environ.get('NETSCAN_SMOKE_TEST') == '1':
         QTimer.singleShot(200, app.quit)

@@ -59,8 +59,10 @@ def test_mask_and_ipv4_validation(window):
 
 def test_sidebar_and_default_scan(window, monkeypatch):
     assert window.pages.currentIndex() == ui.HOME
-    window.nav.setCurrentRow(ui.SETTINGS)
-    assert window.pages.currentIndex() == ui.SETTINGS
+    window.nav.setCurrentRow(ui.SCAN)
+    window.scan_tabs.setCurrentIndex(2)
+    assert window.pages.currentIndex() == ui.SCAN
+    assert window.scan_tabs.tabText(2) == "Параметры"
     calls = []
     monkeypatch.setattr(window, "launch", calls.append)
     window.start_scan()
@@ -258,3 +260,20 @@ def test_defaults_restore_advanced_preferences(window, monkeypatch):
     assert not window.scan_all.isChecked()
     assert window.port.value() == 3128 and window.routes.basic.isChecked()
     assert not window.routes.mobile.isChecked()
+
+
+def test_chain_picker_filters_nodes_by_subscription_and_name(window, monkeypatch):
+    from netscan.chain_checks import ChainDialog
+    nodes = [
+        ({'id': 42, 'group': 1, 'name': 'West'}, 'Campus'),
+        ({'id': 43, 'group': 2, 'name': 'West'}, 'Mobile'),
+        ({'id': 44, 'group': 2, 'name': 'East'}, 'Mobile'),
+    ]
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(nodes))
+    picker = ChainDialog(window, None, window, first_hop='10.0.0.1:3128')
+    picker.groups.setCurrentIndex(picker.groups.findData(2))
+    picker.search.setText('west')
+    assert picker.visible_ids() == {43}
+    picker.search.setText('unknown')
+    assert not picker.start.isEnabled()
+    picker.close()

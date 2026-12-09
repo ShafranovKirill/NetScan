@@ -18,7 +18,7 @@ args = parser.parse_args()
 app = QGuiApplication([])
 out = Path("build/icons")
 out.mkdir(parents=True, exist_ok=True)
-image = QImage("packaging/netscan.png")
+image = QImage("netscan/data/icon.png")
 if image.isNull():
     raise RuntimeError("Application logo is missing or invalid")
 image = image.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -38,12 +38,12 @@ command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
            "--name", "NetScan", "--windowed", "--paths", ".",
            "--onefile" if args.onefile else "--onedir",
            "--icon", str(out / "netscan.ico"),
-           "--add-data", f"packaging/netscan.png{os.pathsep}.",
            "--add-data", f"netscan/data{os.pathsep}netscan/data",
            "--add-data", f"LICENSE{os.pathsep}.",
            "--add-data", f"packaging/THIRD_PARTY.md{os.pathsep}.",
            "--add-data", f"{licenses}{os.pathsep}THIRD_PARTY_LICENSES",
            "--copy-metadata", "keyring",
+           "--exclude-module", "qfluentwidgets.multimedia",
            "--hidden-import", "keyring.backends.Windows" if sys.platform == "win32" else "keyring.backends.SecretService",
            "packaging/entry.py"]
 if sys.platform == "win32":

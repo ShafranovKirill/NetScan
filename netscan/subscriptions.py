@@ -16,10 +16,11 @@ from urllib.parse import urlsplit
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QTableWidget, QToolButton,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout,
+                               QHBoxLayout, QLabel, QMenu, QMessageBox, QTableWidget, QToolButton,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, PushButton
 from netscan.chain_checks import show_chain_dialog
 from netscan.throne import Throne, ThroneError
 from netscan.preferences import SERVICE, _vault
@@ -226,17 +227,16 @@ class SubscriptionsPage(QWidget):
         buttons.addWidget(self.nodes_button)
         self.chain_button = window.button('Проверить для цепочки', self.choose_chain)
         buttons.addWidget(self.chain_button)
-        self.update_button = QToolButton()
-        self.update_button.setText('Обновить через академический прокси')
-        self.update_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.update_button.clicked.connect(self.update_selected)
-        menu = QMenu(self.update_button)
-        menu.addAction('Штатное обновление в Throne', self.update_native)
-        self.update_button.setMenu(menu)
-        self.delete_button = window.button('Удалить', self.delete_selected)
+        self.update_button = window.button('Обновить подписку', self.update_selected)
+        self.update_button.setToolTip('Скачать через академический прокси')
         buttons.addWidget(self.update_button)
         buttons.addStretch()
-        buttons.addWidget(self.delete_button)
+        more = PushButton('Ещё')
+        menu = QMenu(more)
+        self.native_action = menu.addAction('Обновить средствами Throne', self.update_native)
+        self.delete_button = menu.addAction('Удалить подписку', self.delete_selected)
+        more.setMenu(menu)
+        buttons.addWidget(more)
         layout.addLayout(buttons)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -250,6 +250,7 @@ class SubscriptionsPage(QWidget):
         self.nodes_button.setEnabled(selected)
         self.update_button.setEnabled(selected)
         self.delete_button.setEnabled(selected)
+        self.native_action.setEnabled(selected)
 
     def perform(self, operation=None):
         options = self.window.routes.client_options()

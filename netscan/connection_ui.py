@@ -2,7 +2,9 @@
 import json
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
+from qfluentwidgets import PrimaryPushButton, PushButton as QPushButton
+from netscan.appearance import ChoiceBox as QComboBox
 
 from netscan.chain_checks import show_chain_dialog
 from netscan.core import test_proxy
@@ -78,12 +80,15 @@ class ConnectionPanel(QFrame):
         self.choose = QPushButton('Выбрать VPN…')
         self.choose.clicked.connect(self.choose_chain)
         first = QHBoxLayout()
-        first.addWidget(QLabel('Первый сервер'))
+        first_label = QLabel('Первый сервер')
+        first_label.setFixedWidth(135)
+        first.addWidget(first_label)
         first.addWidget(self.source, 1)
-        first.addWidget(self.mode)
         box.addLayout(first)
         second = QHBoxLayout()
-        second.addWidget(QLabel('VPN поверх него'))
+        second_label = QLabel('VPN поверх него')
+        second_label.setFixedWidth(135)
+        second.addWidget(second_label)
         second.addWidget(self.target, 1)
         second.addWidget(self.choose)
         box.addLayout(second)
@@ -91,12 +96,12 @@ class ConnectionPanel(QFrame):
         self.status.setWordWrap(True)
         box.addWidget(self.status)
         actions = QHBoxLayout()
-        self.enable = QPushButton('Включить интернет')
+        self.enable = PrimaryPushButton('Включить интернет')
         self.enable.setObjectName('primary')
         self.enable.setMinimumHeight(52)
         self.enable.clicked.connect(self.connect_selected)
         self.reset = QPushButton('Вернуть обычный режим')
-        self.reset.setMinimumHeight(52)
+        self.reset.setMinimumHeight(38)
         self.reset.clicked.connect(self.restore_original)
         self.reset.setEnabled(window.settings.contains('connection/original'))
         actions.addWidget(self.enable, 2)
