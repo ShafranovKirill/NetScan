@@ -4,6 +4,7 @@ import json
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
+from netscan.chain_checks import show_chain_dialog
 from netscan.core import test_proxy
 from netscan.throne import GROUP, Throne, ThroneError
 
@@ -66,6 +67,7 @@ class ConnectionPanel(QFrame):
         self.setObjectName('connectionPanel')
         box = QVBoxLayout(self)
         self.source = QComboBox()
+        self.source.addItem('Академический прокси → VPN', 'chain')
         self.source.addItem('Классический · 10.0.0.1', 'classic')
         self.source.addItem('Найденный HTTP-прокси', 'http')
         self.source.addItem('VPN или цепочка Throne', 'vpn')
@@ -75,8 +77,11 @@ class ConnectionPanel(QFrame):
         self.mode = QComboBox()
         self.mode.addItem('Системный прокси', False)
         self.mode.addItem('TUN', True)
+        self.mode.setCurrentIndex(1)
+        self.choose = QPushButton('Выбрать VPN…')
+        self.choose.clicked.connect(self.choose_chain)
         row = QHBoxLayout()
-        for widget in (self.source, self.target, self.mode):
+        for widget in (self.source, self.target, self.choose, self.mode):
             row.addWidget(widget)
         box.addLayout(row)
         self.status = QLabel('Выберите подключение')
@@ -95,6 +100,7 @@ class ConnectionPanel(QFrame):
         actions.addWidget(self.reset, 1)
         box.addLayout(actions)
         self.profiles = []
+        self.saved_chain_ids = set()
         self.source.currentIndexChanged.connect(self.update_targets)
 
     def update_targets(self):
@@ -105,13 +111,20 @@ class ConnectionPanel(QFrame):
             addresses = dict.fromkeys(r.address for r in self.window.results if r.working)
             for address in addresses:
                 self.target.addItem(address, address)
+        elif source == 'chain':
+            for p in self.profiles:
+                if p['id'] in self.saved_chain_ids:
+                    self.target.addItem(p['name'], p['id'])
+            if previous is None:
+                previous = self.window.settings.value('chain/profile', -1, type=int)
         elif source == 'vpn':
             for p in self.profiles:
                 self.target.addItem(p['name'], p['id'])
         index = self.target.findData(previous)
         if index >= 0:
             self.target.setCurrentIndex(index)
-        self.target.setVisible(source in ('http', 'vpn'))
+        self.target.setVisible(source in ('http', 'vpn') or (source == 'chain' and self.target.count() > 0))
+        self.choose.setVisible(source == 'chain')
         self.mode.setVisible(source != 'direct')
 
     def refresh(self):
@@ -122,9 +135,14 @@ class ConnectionPanel(QFrame):
 
         def run():
             client = Throne(*options)
-            return client.snapshot(), client.profiles()
+            groups = client.request('GET', 'groups')['groups']
+            return (client.snapshot(), client.profiles()), groups
 
-        def ready(reply):
+        def ready(value):
+            reply, groups = value
+            chain_groups = {g['id'] for g in groups if g['name'] == 'NetScan — цепочки'
+                            and not g.get('subscription') and not g.get('archived')}
+            self.saved_chain_ids = {p['id'] for p in reply[1] if p['group'] in chain_groups}
             (status, _), self.profiles = reply
             self.window.routes.snapshot_received(reply)
             self.update_targets()
@@ -133,6 +151,19 @@ class ConnectionPanel(QFrame):
 
         self.window.run_task(run, ready, self.failed)
 
+    def choose_chain(self):
+        if self.window.task_running():
+            self.status.setText('Дождитесь завершения текущей операции.')
+            return None
+        selected = show_chain_dialog(self.window, None, self)
+        if selected:
+            profile_id, name = selected
+            self.saved_chain_ids.add(profile_id)
+            self.profiles.append({'id': profile_id, 'name': name})
+            self.update_targets()
+            self.target.setCurrentIndex(self.target.findData(profile_id))
+        return selected
+
     def failed(self, message):
         self.reset.setEnabled(self.window.settings.contains('connection/original'))
         self.status.setText(message)
@@ -140,6 +171,11 @@ class ConnectionPanel(QFrame):
     def connect_selected(self):
         source = self.source.currentData()
         target = self.target.currentData()
+        if source == 'chain' and target is None:
+            selected = self.choose_chain()
+            if not selected:
+                return
+            target = selected[0]
         if source in ('vpn', 'http') and target is None:
             self.status.setText('Сначала найдите рабочий HTTP-прокси.' if source == 'http'
                                 else 'Подключите Throne в «Параметрах» и выберите профиль.')
