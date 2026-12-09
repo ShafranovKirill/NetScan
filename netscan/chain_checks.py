@@ -170,9 +170,10 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
 class ChainDialog(QDialog):
     row_ready = Signal(str, str, str)
 
-    def __init__(self, window, group_id, parent):
+    def __init__(self, window, group_id, parent, first_hop=None):
         super().__init__(parent)
         self.window, self.group_id = window, group_id
+        self.fixed_hop = first_hop
         self.selection = None
         self.rows = {}
         self.setWindowTitle('Проверить VPN через академический прокси')
@@ -181,7 +182,10 @@ class ChainDialog(QDialog):
         self.hop = QComboBox()
         for address in dict.fromkeys(['10.0.0.1:3128', *(r.address for r in window.results if r.working)]):
             self.hop.addItem(address)
-        self.hop.setCurrentText(window.settings.value('chain/first_hop', '10.0.0.1:3128'))
+        if first_hop and self.hop.findText(first_hop) < 0:
+            self.hop.addItem(first_hop)
+        self.hop.setCurrentText(first_hop or window.settings.value('chain/first_hop', '10.0.0.1:3128'))
+        self.hop.setEnabled(first_hop is None)
         layout.addWidget(self.hop)
         self.list = QListWidget()
         layout.addWidget(self.list)
@@ -208,7 +212,7 @@ class ChainDialog(QDialog):
         self.hop.currentTextChanged.connect(self.change_hop)
         opts = window.routes.client_options()
         def loaded(nodes):
-            self.finish('Выберите первый прокси и запустите проверку.')
+            self.finish('Запустите проверку через выбранный прокси.')
             for node, group_name in nodes:
                 self.show_row(f'{group_name} · {node["name"]} (#{node["id"]})', 'Не проверен', '')
         if window.run_task(lambda: subscription_nodes(Throne(*opts), group_id), loaded, self.finish):
@@ -216,7 +220,8 @@ class ChainDialog(QDialog):
             self.update_buttons()
 
     def change_hop(self, address):
-        self.window.settings.setValue('chain/first_hop', address)
+        if self.fixed_hop is None:
+            self.window.settings.setValue('chain/first_hop', address)
         for name, row in self.rows.items():
             self.payloads[row] = ''
             self.list.item(row).setText(name + ' · Не проверен')
@@ -227,7 +232,7 @@ class ChainDialog(QDialog):
         self.add.setEnabled(not self.busy and row >= 0 and bool(self.payloads[row]))
         self.start.setEnabled(not self.busy)
         self.cancel.setEnabled(self.busy)
-        self.hop.setEnabled(not self.busy)
+        self.hop.setEnabled(not self.busy and self.fixed_hop is None)
 
     def show_row(self, name, status, payload):
         if name in self.rows:
@@ -279,7 +284,6 @@ class ChainDialog(QDialog):
 
         def saved(profile_id):
             self.selection = (profile_id, json.loads(payload)[0]['remarks'])
-            self.window.settings.setValue('chain/profile', profile_id)
             self.payloads[row] = ''
             self.finish('Добавлено в группу «NetScan — цепочки».')
             if self.group_id is None:
@@ -298,8 +302,8 @@ class ChainDialog(QDialog):
             super().reject()
 
 
-def show_chain_dialog(window, group_id, parent):
-    dialog = ChainDialog(window, group_id, parent)
+def show_chain_dialog(window, group_id, parent, first_hop=None):
+    dialog = ChainDialog(window, group_id, parent, first_hop)
     dialog.exec()
     result = dialog.selection
     dialog.deleteLater()

@@ -67,23 +67,26 @@ class ConnectionPanel(QFrame):
         self.setObjectName('connectionPanel')
         box = QVBoxLayout(self)
         self.source = QComboBox()
-        self.source.addItem('Академический прокси → VPN', 'chain')
-        self.source.addItem('Классический · 10.0.0.1', 'classic')
-        self.source.addItem('Найденный HTTP-прокси', 'http')
-        self.source.addItem('VPN или цепочка Throne', 'vpn')
-        self.source.addItem('Напрямую · без VPN и прокси', 'direct')
         self.target = QComboBox()
-        self.target.hide()
+        self.target.addItem('Без VPN', None)
         self.mode = QComboBox()
         self.mode.addItem('Системный прокси', False)
         self.mode.addItem('TUN', True)
-        self.mode.setCurrentIndex(1)
+        self.mode.setCurrentIndex(int(window.settings.value('connection/tun', True, type=bool)))
+        self.mode.currentIndexChanged.connect(
+            lambda: window.settings.setValue('connection/tun', self.mode.currentData()))
         self.choose = QPushButton('Выбрать VPN…')
         self.choose.clicked.connect(self.choose_chain)
-        row = QHBoxLayout()
-        for widget in (self.source, self.target, self.choose, self.mode):
-            row.addWidget(widget)
-        box.addLayout(row)
+        first = QHBoxLayout()
+        first.addWidget(QLabel('Первый сервер'))
+        first.addWidget(self.source, 1)
+        first.addWidget(self.mode)
+        box.addLayout(first)
+        second = QHBoxLayout()
+        second.addWidget(QLabel('VPN поверх него'))
+        second.addWidget(self.target, 1)
+        second.addWidget(self.choose)
+        box.addLayout(second)
         self.status = QLabel('Выберите подключение')
         self.status.setWordWrap(True)
         box.addWidget(self.status)
@@ -99,33 +102,52 @@ class ConnectionPanel(QFrame):
         actions.addWidget(self.enable, 2)
         actions.addWidget(self.reset, 1)
         box.addLayout(actions)
-        self.profiles = []
-        self.saved_chain_ids = set()
-        self.source.currentIndexChanged.connect(self.update_targets)
+        self.source.addItem('Классический · 10.0.0.1:3128', '10.0.0.1:3128')
+        self.source.currentIndexChanged.connect(self.hop_changed)
+        self.target.currentIndexChanged.connect(self.node_changed)
 
     def update_targets(self):
-        source = self.source.currentData()
-        previous = self.target.currentData()
-        self.target.clear()
-        if source == 'http':
-            addresses = dict.fromkeys(r.address for r in self.window.results if r.working)
-            for address in addresses:
-                self.target.addItem(address, address)
-        elif source == 'chain':
-            for p in self.profiles:
-                if p['id'] in self.saved_chain_ids:
-                    self.target.addItem(p['name'], p['id'])
-            if previous is None:
-                previous = self.window.settings.value('chain/profile', -1, type=int)
-        elif source == 'vpn':
-            for p in self.profiles:
-                self.target.addItem(p['name'], p['id'])
-        index = self.target.findData(previous)
-        if index >= 0:
-            self.target.setCurrentIndex(index)
-        self.target.setVisible(source in ('http', 'vpn') or (source == 'chain' and self.target.count() > 0))
-        self.choose.setVisible(source == 'chain')
-        self.mode.setVisible(source != 'direct')
+        classic = '10.0.0.1:3128'
+        saved = self.window.settings.value('connection/hop', classic)
+        addresses = dict.fromkeys(r.address for r in self.window.results if r.working)
+        self.source.blockSignals(True)
+        self.source.clear()
+        self.source.addItem('Классический · ' + classic, classic)
+        for address in addresses:
+            if address != classic:
+                self.source.addItem(address, address)
+        index = self.source.findData(saved)
+        self.source.setCurrentIndex(max(0, index))
+        self.source.blockSignals(False)
+        if index < 0:
+            self.hop_changed()
+        elif self.target.count() == 1 and self.window.settings.contains('connection/chain_id'):
+            self.set_chain(self.window.settings.value('connection/chain_id', type=int),
+                           self.window.settings.value('connection/chain_name', 'VPN'))
+
+    def hop_changed(self):
+        self.window.settings.setValue('connection/hop', self.source.currentData())
+        self.clear_chain()
+
+    def node_changed(self):
+        if self.target.currentData() is None:
+            self.clear_chain()
+
+    def clear_chain(self):
+        self.window.settings.remove('connection/chain_id')
+        self.window.settings.remove('connection/chain_name')
+        self.target.blockSignals(True)
+        self.target.setCurrentIndex(0)
+        if self.target.count() > 1:
+            self.target.removeItem(1)
+        self.target.blockSignals(False)
+
+    def set_chain(self, profile_id, name):
+        self.clear_chain()
+        self.target.addItem(name, profile_id)
+        self.target.setCurrentIndex(1)
+        self.window.settings.setValue('connection/chain_id', profile_id)
+        self.window.settings.setValue('connection/chain_name', name)
 
     def refresh(self):
         self.update_targets()
@@ -142,8 +164,11 @@ class ConnectionPanel(QFrame):
             reply, groups = value
             chain_groups = {g['id'] for g in groups if g['name'] == 'NetScan — цепочки'
                             and not g.get('subscription') and not g.get('archived')}
-            self.saved_chain_ids = {p['id'] for p in reply[1] if p['group'] in chain_groups}
-            (status, _), self.profiles = reply
+            selected = self.target.currentData()
+            if selected is not None and not any(p['id'] == selected and p['group'] in chain_groups
+                                                for p in reply[1]):
+                self.clear_chain()
+            (status, _), _profiles = reply
             self.window.routes.snapshot_received(reply)
             self.update_targets()
             profile = status.get('profile') or {}
@@ -155,13 +180,9 @@ class ConnectionPanel(QFrame):
         if self.window.task_running():
             self.status.setText('Дождитесь завершения текущей операции.')
             return None
-        selected = show_chain_dialog(self.window, None, self)
+        selected = show_chain_dialog(self.window, None, self, first_hop=self.source.currentData())
         if selected:
-            profile_id, name = selected
-            self.saved_chain_ids.add(profile_id)
-            self.profiles.append({'id': profile_id, 'name': name})
-            self.update_targets()
-            self.target.setCurrentIndex(self.target.findData(profile_id))
+            self.set_chain(*selected)
         return selected
 
     def failed(self, message):
@@ -169,18 +190,8 @@ class ConnectionPanel(QFrame):
         self.status.setText(message)
 
     def connect_selected(self):
-        source = self.source.currentData()
+        address = self.source.currentData()
         target = self.target.currentData()
-        if source == 'chain' and target is None:
-            selected = self.choose_chain()
-            if not selected:
-                return
-            target = selected[0]
-        if source in ('vpn', 'http') and target is None:
-            self.status.setText('Сначала найдите рабочий HTTP-прокси.' if source == 'http'
-                                else 'Подключите Throne в «Параметрах» и выберите профиль.')
-            self.refresh()
-            return
         options = self.window.routes.client_options()
         probe = self.window.options()
         credentials = self.window.include_credentials.isChecked()
@@ -190,8 +201,7 @@ class ConnectionPanel(QFrame):
         def run():
             client = Throne(*options)
             profile = target
-            if source in ('classic', 'http'):
-                address = '10.0.0.1:3128' if source == 'classic' else target
+            if target is None:
                 profile = http_profile(client, address, probe, credentials)
             before = capture(client)
             settings = QSettings(location, fmt)
@@ -205,9 +215,6 @@ class ConnectionPanel(QFrame):
             elif json.loads(settings.value(key))['address'] != client.address:
                 raise ThroneError('Сначала верните обычный режим предыдущего экземпляра Throne.')
             try:
-                if source == 'direct':
-                    restore(client, dict(before, profile=None, tun=False, system_proxy=False))
-                    return 'Напрямую'
                 if before['tun'] != tun or before['system_proxy'] == tun:
                     client.request('PUT', 'modes', {'tun': tun, 'system_proxy': not tun})
                 client.request('PUT', 'connection', {'profile': profile})
