@@ -69,6 +69,7 @@ class ConnectionPanel(QFrame):
         self.source.addItem('Классический · 10.0.0.1', 'classic')
         self.source.addItem('Найденный HTTP-прокси', 'http')
         self.source.addItem('VPN или цепочка Throne', 'vpn')
+        self.source.addItem('Напрямую · без VPN и прокси', 'direct')
         self.target = QComboBox()
         self.target.hide()
         self.mode = QComboBox()
@@ -110,7 +111,8 @@ class ConnectionPanel(QFrame):
         index = self.target.findData(previous)
         if index >= 0:
             self.target.setCurrentIndex(index)
-        self.target.setVisible(source != 'classic')
+        self.target.setVisible(source in ('http', 'vpn'))
+        self.mode.setVisible(source != 'direct')
 
     def refresh(self):
         self.update_targets()
@@ -120,10 +122,11 @@ class ConnectionPanel(QFrame):
 
         def run():
             client = Throne(*options)
-            return client.request('GET', 'status'), client.profiles()
+            return client.snapshot(), client.profiles()
 
         def ready(reply):
-            status, self.profiles = reply
+            (status, _), self.profiles = reply
+            self.window.routes.snapshot_received(reply)
             self.update_targets()
             profile = status.get('profile') or {}
             self.status.setText(profile.get('name', 'Throne готов к подключению'))
@@ -137,7 +140,7 @@ class ConnectionPanel(QFrame):
     def connect_selected(self):
         source = self.source.currentData()
         target = self.target.currentData()
-        if source != 'classic' and target is None:
+        if source in ('vpn', 'http') and target is None:
             self.status.setText('Сначала найдите рабочий HTTP-прокси.' if source == 'http'
                                 else 'Подключите Throne в «Маршрутах» и выберите профиль.')
             self.refresh()
@@ -150,8 +153,10 @@ class ConnectionPanel(QFrame):
 
         def run():
             client = Throne(*options)
-            profile = target if source == 'vpn' else http_profile(
-                client, '10.0.0.1:3128' if source == 'classic' else target, probe, credentials)
+            profile = target
+            if source in ('classic', 'http'):
+                address = '10.0.0.1:3128' if source == 'classic' else target
+                profile = http_profile(client, address, probe, credentials)
             before = capture(client)
             settings = QSettings(location, fmt)
             key = 'connection/original'
@@ -164,6 +169,9 @@ class ConnectionPanel(QFrame):
             elif json.loads(settings.value(key))['address'] != client.address:
                 raise ThroneError('Сначала верните обычный режим предыдущего экземпляра Throne.')
             try:
+                if source == 'direct':
+                    restore(client, dict(before, profile=None, tun=False, system_proxy=False))
+                    return 'Напрямую'
                 if before['tun'] != tun or before['system_proxy'] == tun:
                     client.request('PUT', 'modes', {'tun': tun, 'system_proxy': not tun})
                 client.request('PUT', 'connection', {'profile': profile})
