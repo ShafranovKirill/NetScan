@@ -1,8 +1,11 @@
 """Local Throne connection, startup choice and scoped cleanup."""
+import json
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from netscan.throne import Throne
+from netscan.connection_ui import capture, restore
+from netscan.throne import Throne, ThroneError
 
 
 class ThronePage(QWidget):
@@ -11,6 +14,7 @@ class ThronePage(QWidget):
         self.window = window
         self.dialog = None
         self.offline = False
+        self.checking_startup = False
         layout = QVBoxLayout(self)
         layout.addWidget(window.heading('Throne'))
         self.status = QLabel('Проверяем подключение…')
@@ -31,7 +35,7 @@ class ThronePage(QWidget):
         if self.window.task_running():
             QTimer.singleShot(200, self.startup)
             return
-        self.open_connection()
+        self.checking_startup = True
         self.window.routes.refresh()
 
     def open_connection(self):
@@ -77,6 +81,8 @@ class ThronePage(QWidget):
             flags = item.flags()
             item.setFlags(flags & ~Qt.ItemFlag.ItemIsEnabled if offline else flags | Qt.ItemFlag.ItemIsEnabled)
         w.scan_connect.setVisible(offline)
+        w.share.setVisible(not offline)
+        w.apply_on_import.setVisible(not offline)
         if offline:
             w.nav.setCurrentRow(1)
         elif w.nav.currentRow() == 1:
@@ -84,6 +90,10 @@ class ThronePage(QWidget):
 
     def connection_changed(self, connected, message):
         self.status.setText(message)
+        initial = self.checking_startup
+        self.checking_startup = False
+        if not connected and not self.dialog and (initial or not self.offline):
+            self.open_connection()
         if self.dialog:
             self.dialog_status.setText(message)
             if connected:
@@ -93,7 +103,17 @@ class ThronePage(QWidget):
         w = self.window
         opts = w.routes.client_options()
 
-        def ready(plan):
+        previous = w.settings.value('throne/previous', -1, type=int)
+        original = json.loads(w.settings.value('connection/original', '{}'))
+
+        def preview():
+            client = Throne(*opts)
+            ledger = client.owned
+            before, target = ledger.restoration(original, previous)
+            return before, target, ledger.plan(before, target)
+
+        def ready(value):
+            before, target, plan = value
             if not plan:
                 self.result.setText('Нет подтверждённых объектов NetScan, доступных для удаления.')
                 return
@@ -101,14 +121,27 @@ class ThronePage(QWidget):
             dialog = QMessageBox(QMessageBox.Icon.Question, 'Очистка Throne',
                                  f'Удалить объекты NetScan ({len(plan)})? Список доступен в подробностях.',
                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
-            dialog.setDetailedText('\n'.join(f'{names[kind]} · {name}' for kind, _, name in plan))
+            lines = [f'{names[kind]} · {name}' for kind, _, name in plan]
+            if before != target:
+                lines.insert(0, 'Сначала будет восстановлено предыдущее подключение или маршрут.')
+            dialog.setDetailedText('\n'.join(lines))
             dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
             def confirmed(code):
                 dialog.deleteLater()
                 if code == QMessageBox.StandardButton.Yes:
-                    w.run_task(lambda: Throne(*opts).owned.remove(plan),
+                    def remove():
+                        client = Throne(*opts)
+                        if capture(client) != before:
+                            raise ThroneError('Подключение изменилось. Проверьте список заново.')
+                        actual_before, actual_target = client.owned.restoration(original, previous)
+                        if (before, target) != (actual_before, actual_target):
+                            raise ThroneError('Настройки изменились. Проверьте список заново.')
+                        if before != target:
+                            restore(client, target)
+                        return client.owned.remove(plan)
+                    w.run_task(remove,
                                lambda count: self.result.setText(f'Удалено объектов: {count}'), self.result.setText)
             dialog.finished.connect(confirmed)
             dialog.open()
-        if not w.run_task(lambda: Throne(*opts).owned.plan(), ready, self.result.setText):
+        if not w.run_task(preview, ready, self.result.setText):
             self.result.setText('Дождитесь завершения текущей операции.')

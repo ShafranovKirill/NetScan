@@ -270,9 +270,6 @@ class RoutesPage(QWidget):
         self.connected = False
         self.api_state.setText(message)
         self.status.setText(message)
-        page = getattr(self.window, 'throne_page', None)
-        if page:
-            page.connection_changed(False, message)
         self.window.state.setText(message)
         self.window.ru_switch.setChecked(self.applied_basic())
 
@@ -299,7 +296,12 @@ class RoutesPage(QWidget):
                 else:
                     self.api_state.setText(f'{self.api_state.text()}. Ключ сохранён.')
 
-        self.window.run_task(run, received, self.failed)
+        def unavailable(message):
+            self.failed(message)
+            page = getattr(self.window, 'throne_page', None)
+            if page:
+                page.connection_changed(False, message)
+        self.window.run_task(run, received, unavailable)
 
     def activate(self):
         try:

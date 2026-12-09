@@ -44,16 +44,37 @@ class OwnedObjects:
             if profile['id'] in wanted:
                 self.remember('profiles', profile)
 
-    def plan(self):
+    def restoration(self, original, previous_route):
+        from netscan.connection_ui import capture
+        before = capture(self.client)
+        target = before.copy()
+        saved = original.get('state', {}) if original.get('address') == self.client.address else {}
+        profiles = self.client.profiles()
+        active = next((p for p in profiles if p['id'] == before['profile']), None)
+        if active and self.matches('profiles', active) and 'profile' in saved:
+            if saved['profile'] is None or any(p['id'] == saved['profile'] for p in profiles):
+                target['profile'] = saved['profile']
+        _, routes = self.client.snapshot()
+        current = next((r for r in routes if r['id'] == before['route']), None)
+        prior = previous_route if previous_route >= 0 else saved.get('route')
+        if current and self.matches('routes', current) and any(r['id'] == prior for r in routes):
+            target['route'] = prior
+        return before, target
+
+    def plan(self, before=None, target=None):
         client = self.client
         status, routes = client.snapshot()
         profiles = client.profiles()
         groups = client.request('GET', 'groups')['groups']
         active = (status.get('profile') or {}).get('id')
+        switching_route = before and before['route'] != target['route']
+        if before and before['profile'] != target['profile']:
+            active = target['profile']
         protected = {active}
         bound_routes = {group.get('route_id') for group in groups}
         owned_routes = {row['id'] for row in routes
-                        if not (row.get('active') or row.get('in_use') or row['id'] in bound_routes)
+                        if not (row['id'] in bound_routes or (row.get('active') or row.get('in_use'))
+                                and not (switching_route and row['id'] == before['route']))
                         and self.matches('routes', row)}
         for route in routes:
             if route['id'] in owned_routes:
