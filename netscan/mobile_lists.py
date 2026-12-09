@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+from xml.etree import ElementTree
 from tempfile import NamedTemporaryFile
 
 import httpx
@@ -50,10 +51,13 @@ def parse(texts, revision, published):
 
 def update():
     with httpx.Client(timeout=20, follow_redirects=True) as client:
-        response = client.get(f'https://api.github.com/repos/{REPO}/commits/main')
+        response = client.get(f'https://github.com/{REPO}/commits/main.atom')
         response.raise_for_status()
-        meta = response.json()
-        revision = meta['sha']
+        entry = ElementTree.fromstring(response.content).find('{http://www.w3.org/2005/Atom}entry')
+        if entry is None:
+            raise ValueError('Не найдена версия белого списка.')
+        revision = entry.findtext('{http://www.w3.org/2005/Atom}id', '').rsplit('/', 1)[-1]
+        published = entry.findtext('{http://www.w3.org/2005/Atom}updated', '')[:10]
         if not re.fullmatch('[a-f0-9]{40}', revision):
             raise ValueError('GitHub вернул некорректную версию списка.')
         texts = []
@@ -61,7 +65,7 @@ def update():
             response = client.get(f'https://raw.githubusercontent.com/{REPO}/{revision}/{name}.txt')
             response.raise_for_status()
             texts.append(response.content.decode('utf-8-sig'))
-    data = parse(texts, revision, meta['commit']['committer']['date'][:10])
+    data = parse(texts, revision, published)
     path = cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
