@@ -1,8 +1,8 @@
-"""Choose the first HTTP proxy from the primary subnet or enter it manually."""
+"""Choose and verify the academic HTTP proxy."""
 import ipaddress
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import LineEdit, PrimaryPushButton, PushButton, SpinBox
 
 from netscan.networks import DEFAULT_PRIMARY
@@ -12,36 +12,37 @@ CLASSIC = '10.0.0.1:3128'
 
 
 class SourceDialog(QDialog):
-    def __init__(self, window, current):
+    def __init__(self, window, current, auto_search=False):
         super().__init__(window)
         self.window = window
         self.address = None
-        self.add_vpn = False
         self.worker = None
+        self.matched = None
+        self.subnet = window.settings.value('primary_network', DEFAULT_PRIMARY)
         self.setWindowTitle('Источник интернета')
-        self.resize(500, 450)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        self.pages = QStackedWidget()
-        outer.addWidget(self.pages)
-        page = QWidget()
-        self.pages.addWidget(page)
-        layout = QVBoxLayout(page)
+        self.resize(570, 465)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(12)
-        layout.addWidget(window.heading('Выберите источник'))
-        self.subnet = window.settings.value('primary_network', DEFAULT_PRIMARY)
-        self.progress = QLabel(f'Ищем прокси в сети {self.subnet}…')
+        header = QHBoxLayout()
+        header.addWidget(window.heading('Источник интернета'), 1)
+        self.search = PushButton('Найти автоматически')
+        self.search.clicked.connect(self.start_search)
+        header.addWidget(self.search)
+        layout.addLayout(header)
+        self.progress = QLabel(f'Сначала проверим {CLASSIC}, затем сеть {self.subnet}.')
+        self.progress.setWordWrap(True)
         layout.addWidget(self.progress)
         self.list = QListWidget()
+        self.list.setAccessibleName('Источники интернета')
         layout.addWidget(self.list, 1)
-        self.addresses = set()
-        self.add_address(CLASSIC, 'Классический')
+        self.addresses = {}
+        self.add_address(CLASSIC, 'Классический прокси', 'Выбран' if current == CLASSIC else '')
         if current != CLASSIC:
-            self.add_address(current, 'Последний выбор')
-        self.list.itemClicked.connect(self.pick)
-        self.list.itemDoubleClicked.connect(lambda item: (self.pick(item), self.confirm()))
-        layout.addWidget(QLabel('Или введите адрес вручную'))
+            self.add_address(current, 'Сохранённый источник', 'Выбран')
+        self.list.itemActivated.connect(self.select_item)
+        self.list.itemClicked.connect(self.select_item)
+        layout.addWidget(QLabel('Ввести адрес вручную'))
         fields = QHBoxLayout()
         self.ip = LineEdit()
         self.ip.setAccessibleName('IP-адрес источника')
@@ -64,45 +65,37 @@ class SourceDialog(QDialog):
         cancel = PushButton('Отмена')
         cancel.clicked.connect(self.reject)
         actions.addWidget(cancel)
-        select = PrimaryPushButton('Дальше')
+        select = PrimaryPushButton('Выбрать адрес')
         select.clicked.connect(self.confirm)
         actions.addWidget(select)
         layout.addLayout(actions)
         self.ip.returnPressed.connect(self.confirm)
-        vpn_page = QWidget()
-        self.pages.addWidget(vpn_page)
-        vpn_layout = QVBoxLayout(vpn_page)
-        vpn_layout.setContentsMargins(24, 22, 24, 20)
-        vpn_layout.setSpacing(12)
-        vpn_layout.addWidget(window.heading('Добавить VPN?'))
-        self.selected = QLabel()
-        self.selected.setWordWrap(True)
-        vpn_layout.addWidget(self.selected)
-        hint = QLabel('Если VPN не нужен, оставьте только источник интернета.')
-        hint.setWordWrap(True)
-        vpn_layout.addWidget(hint)
-        vpn_layout.addStretch()
-        next_vpn = PushButton('Выбрать VPN из Throne')
-        next_vpn.clicked.connect(self.with_vpn)
-        vpn_layout.addWidget(next_vpn)
-        finish = PrimaryPushButton('Продолжить без VPN')
-        finish.clicked.connect(self.accept)
-        vpn_layout.addWidget(finish)
-        back = PushButton('Назад к источникам')
-        back.clicked.connect(lambda: self.pages.setCurrentIndex(0))
-        vpn_layout.addWidget(back)
-        QTimer.singleShot(0, self.start_search)
+        if auto_search:
+            QTimer.singleShot(0, self.start_search)
 
     def start_search(self):
-        if not self.isVisible() or self.pages.currentIndex() != 0:
+        if not self.isVisible() or self.worker:
             return
-        if self.window.worker and self.window.worker.isRunning():
-            self.progress.setText('Сканер уже работает. Можно ввести адрес вручную.')
+        if any(worker and worker.isRunning() for worker in (self.window.worker, self.window.source_worker)):
+            self.progress.setText('Сканер уже работает. Дождитесь окончания или введите адрес вручную.')
             return
-        if self.window.source_worker and self.window.source_worker.isRunning():
-            self.window.source_worker.finished.connect(self.start_search)
-            return
-        self.worker = self.window.source_scan_worker(self.subnet)
+        self.search.setEnabled(False)
+        self.matched = None
+        for address, (item, indicator) in list(self.addresses.items()):
+            if indicator.text() in ('Недоступен', 'Доступен'):
+                indicator.clear()
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, address)
+        self.scan(classic=True)
+
+    def scan(self, classic):
+        self.classic = classic
+        self.scan_summary = None
+        network = '10.0.0.1/32' if classic else self.subnet
+        self.progress.setText(f'Проверяем {CLASSIC}…' if classic else f'Ищем первый доступный прокси в {network}…')
+        self.worker = self.window.source_scan_worker(network)
+        self.worker.scanner.options.limit = 1
+        if classic:
+            self.worker.scanner.options.port = 3128
         self.worker.result.connect(self.found)
         self.worker.progress.connect(self.scanned)
         self.worker.summary.connect(self.complete)
@@ -114,28 +107,63 @@ class SourceDialog(QDialog):
         self.worker = None
         if not self.isVisible():
             self.deleteLater()
+        elif self.classic and not self.matched and self.scan_summary == 'Завершено':
+            self.scan(classic=False)
+        else:
+            self.search.setEnabled(True)
 
-    def add_address(self, address, label):
-        if address not in self.addresses:
-            self.addresses.add(address)
-            item = QListWidgetItem(f'{label}    {address}')
+    def add_address(self, address, label, status):
+        if address in self.addresses:
+            item, indicator = self.addresses[address]
+        else:
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(0, 58))
             item.setData(Qt.ItemDataRole.UserRole, address)
             self.list.addItem(item)
+            row = QWidget()
+            row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            line = QHBoxLayout(row)
+            line.setContentsMargins(12, 4, 12, 4)
+            labels = QVBoxLayout()
+            labels.setSpacing(0)
+            labels.addWidget(QLabel(label))
+            labels.addWidget(QLabel(address))
+            line.addLayout(labels, 1)
+            indicator = QLabel()
+            line.addWidget(indicator)
+            self.list.setItemWidget(item, row)
+            self.addresses[address] = (item, indicator)
+        indicator.setText(status)
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, f'{label}, {address}, {status}')
+        return item
 
     def found(self, result):
         if result.working:
-            self.add_address(result.address, 'Найден в сети')
+            self.matched = result.address
+            item = self.add_address(result.address, 'Классический прокси' if self.classic else 'Прокси из подсети', 'Доступен')
+            self.list.setCurrentItem(item)
+            host, port = result.address.rsplit(':', 1)
+            self.ip.setText(host)
+            self.port.setValue(int(port))
 
     def scanned(self, done, total, subnet):
-        self.progress.setText(f'Поиск в {subnet} · проверено {done} из {total}')
+        if not self.classic and not self.matched:
+            self.progress.setText(f'Поиск в {subnet} · проверено {done} из {total}')
 
     def complete(self, message):
-        self.progress.setText(f'Поиск завершён · {self.subnet}' if message in ('Завершено', 'Достигнут лимит') else message)
+        self.scan_summary = message
+        if self.matched:
+            self.progress.setText(f'Интернет доступен через {self.matched}. Выберите источник для подключения.')
+        elif self.classic and message == 'Завершено':
+            self.add_address(CLASSIC, 'Классический прокси', 'Недоступен')
+        elif message == 'Завершено':
+            self.progress.setText('Доступный источник не найден. Можно повторить поиск или ввести адрес вручную.')
+        else:
+            self.progress.setText(message)
 
-    def pick(self, item):
-        host, port = item.data(Qt.ItemDataRole.UserRole).rsplit(':', 1)
-        self.ip.setText(host)
-        self.port.setValue(int(port))
+    def select_item(self, item):
+        self.address = item.data(Qt.ItemDataRole.UserRole)
+        self.accept()
 
     def confirm(self):
         try:
@@ -146,11 +174,6 @@ class SourceDialog(QDialog):
             self.ip.setFocus()
             return
         self.address = f'{host}:{self.port.value()}'
-        self.selected.setText(f'Источник интернета: {self.address}')
-        self.pages.setCurrentIndex(1)
-
-    def with_vpn(self):
-        self.add_vpn = True
         self.accept()
 
     def done(self, result):

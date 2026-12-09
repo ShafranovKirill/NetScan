@@ -297,7 +297,8 @@ class SubscriptionsPage(QWidget):
     def choose_chain(self):
         item = self.table.item(self.table.currentRow(), 0)
         if item and not self.window.task_running():
-            show_chain_dialog(self.window, item.data(Qt.ItemDataRole.UserRole), self)
+            address = self.window.connection_panel.address
+            show_chain_dialog(self.window, item.data(Qt.ItemDataRole.UserRole), self, first_hop=address)
 
     def show_nodes(self):
         item = self.table.item(self.table.currentRow(), 0)

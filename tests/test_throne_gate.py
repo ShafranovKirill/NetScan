@@ -33,3 +33,20 @@ def test_quiet_startup_then_scan_only_and_reconnect():
     assert not page.offline and page.dialog is None and window.nav.currentRow() == 0
     assert not window.share.isHidden()
     window.close()
+
+
+def test_startup_waits_for_launched_throne_before_api_refresh(monkeypatch):
+    from netscan import throne_page
+    calls = []
+    window = QWidget()
+    window.heading = QLabel
+    window.button = lambda name, fn: QPushButton(name)
+    window.task_running = lambda: False
+    window.routes = SimpleNamespace(api_controls=QWidget(), api_port=SimpleNamespace(value=lambda: 9095),
+                                    refresh=lambda: calls.append('refresh'))
+    page = ThronePage(window)
+    checks = iter((False, True))
+    monkeypatch.setattr(throne_page, 'api_listening', lambda port: next(checks))
+    monkeypatch.setattr(throne_page, 'launch_throne', lambda: calls.append('launch') or True)
+    page.startup()
+    assert calls == ['launch', 'refresh']

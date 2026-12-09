@@ -230,7 +230,7 @@ def test_mobile_preset_and_manual_override(window):
     assert len(policy) > 800
     assert policy['yandex.ru'] == 42
     assert 'cdns.yandex.ru' not in policy
-    assert policy['ozon.ru'] == -2
+    assert policy['ozon.ru'] is None  # resolved to the selected HTTP source on apply
 
 
 def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
@@ -276,25 +276,57 @@ def test_chain_picker_filters_nodes_by_subscription_and_name(window, monkeypatch
     assert picker.visible_ids() == {43}
     picker.search.setText('unknown')
     assert not picker.start.isEnabled()
+    key = 'Mobile · West (#43)'
+    picker.show_row(key, '192.0.2.1', True)
+    row = picker.rows[key]
+    assert picker.list.item(row, 2).text() == 'Доступен'
+    assert picker.list.item(row, 2).foreground().color().name() == '#77d79e'
+    picker.show_row(key, 'Истекло время проверки', False)
+    assert picker.list.item(row, 1).text() == 'Истекло время проверки'
+    assert picker.list.item(row, 2).text() == 'Ошибка'
+    assert picker.list.item(row, 2).foreground().color().name() == '#ff9898'
     picker.close()
 
 
-def test_source_wizard_accepts_manual_address_while_search_runs(window, monkeypatch):
+@pytest.mark.parametrize('classic_works', [True, False])
+def test_source_search_classic_then_first_subnet_match(window, monkeypatch, classic_works):
     from netscan.source_ui import CLASSIC, SourceDialog
 
     searched = []
     monkeypatch.setattr(ui.Worker, 'start', lambda worker: searched.extend(worker.networks))
-    dialog = SourceDialog(window, CLASSIC)
+    window.settings.setValue('primary_network', '192.0.2.0/24')
+    window.port.setValue(8111)
+    dialog = SourceDialog(window, CLASSIC, auto_search=True)
     dialog.show()
     APP.processEvents()
-    assert searched == ['10.133.51.0/24']
+    assert searched == ['10.0.0.1/32']
+    assert dialog.worker.scanner.options.port == 3128
+    if classic_works:
+        dialog.found(Result(CLASSIC, searched[0], 'OK', google='OK', example='OK'))
+    dialog.complete('Достигнут лимит' if classic_works else 'Завершено')
+    dialog.worker.finished.emit()
+    if classic_works:
+        assert searched == ['10.0.0.1/32']
+    else:
+        assert searched == ['10.0.0.1/32', '192.0.2.0/24']
+        assert dialog.worker.scanner.options.port == 8111
+        assert dialog.worker.scanner.options.limit == 1
+        dialog.found(Result('192.0.2.3:8111', searched[1], 'OK', google='OK', example='OK'))
+    dialog.select_item(dialog.list.currentItem())
+    assert dialog.address == (CLASSIC if classic_works else '192.0.2.3:8111')
+    assert not dialog.isVisible()
+
+
+def test_source_accepts_manual_address_immediately(window):
+    from netscan.source_ui import CLASSIC, SourceDialog
+
+    dialog = SourceDialog(window, CLASSIC)
+    dialog.show()
     dialog.ip.setText('bad ip')
     dialog.confirm()
-    assert dialog.pages.currentIndex() == 0 and dialog.error.isVisible()
+    assert dialog.error.isVisible()
     dialog.ip.setText('192.0.2.1')
     dialog.port.setValue(8111)
     dialog.confirm()
-    assert dialog.pages.currentIndex() == 1
+    assert dialog.result() == dialog.DialogCode.Accepted
     assert dialog.address == '192.0.2.1:8111'
-    dialog.with_vpn()
-    assert dialog.add_vpn and dialog.worker.scanner.stop.is_set()

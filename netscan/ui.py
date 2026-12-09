@@ -323,8 +323,8 @@ class Window(QMainWindow):
         home_header.addWidget(self.connection_panel.mode)
         home.addWidget(self.connection_panel, 1)
         self.ru_switch = RouteSwitch()
-        self.ru_switch.setOnText('RU-сервисы напрямую')
-        self.ru_switch.setOffText('RU-сервисы напрямую')
+        self.ru_switch.setOnText('РУ-сервисы без VPN')
+        self.ru_switch.setOffText('РУ-сервисы без VPN')
         self.ru_switch.setObjectName('routeSwitch')
         self.ru_switch.checkedChanged.connect(self.toggle_home_routes)
         self.connection_panel.options_row.addWidget(self.ru_switch)
@@ -487,6 +487,7 @@ class Window(QMainWindow):
         except (RuntimeError, ValueError) as exc:
             self.state.setText(str(exc))
             return
+        apply_policy = self.routes.policy_applier(policy) if policy else None
         basic = self.routes.basic.isChecked()
         credentials = (self.username.text(), self.password.text()) if self.include_credentials.isChecked() else ('', '')
         options = self.routes.client_options()
@@ -498,7 +499,7 @@ class Window(QMainWindow):
             note = f'Импортировано в Throne: {added} • ошибок: {failed}'
             try:
                 if policy:
-                    snapshot = client.activate(policy, previous, self.throne_previous.emit)
+                    snapshot = apply_policy(client, previous, self.throne_previous.emit)
                     note += ' • маршруты включены'
                 else:
                     snapshot = client.snapshot()
@@ -841,6 +842,15 @@ class Window(QMainWindow):
             self.error('Не удалось сохранить файл.')
 
     def closeEvent(self, event):
+        live = self.connection_panel.live
+        if live.busy:
+            live.again = False
+            live.timer.stop()
+            live.stop.set()
+            self.state.setText('Завершаем проверку подключения…')
+            QTimer.singleShot(200, self.close)
+            event.ignore()
+            return
         if self.source_worker and self.source_worker.isRunning():
             self.source_worker.scanner.stop.set()
             self.source_worker.finished.connect(self.close)

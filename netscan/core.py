@@ -221,18 +221,22 @@ def proxy_download_speed(address: str, options: Options) -> float:
                 auth = (options.username, options.password)
 
     with httpx.Client(proxy=httpx.Proxy(proxy_url, auth=auth), trust_env=False, timeout=5) as client:
-        with client.stream('GET', DOWNLOAD_URL, params={'bytes': DOWNLOAD_BYTES},
-                           headers={'Accept-Encoding': 'identity'}) as response:
-            response.raise_for_status()
-            if response.headers.get('content-type', '').lower().split(';')[0] != 'application/octet-stream':
-                raise ValueError('Сервер не вернул данные для замера.')
-            start = time.monotonic()
-            received = 0
-            for chunk in response.iter_raw():
-                received += min(len(chunk), DOWNLOAD_BYTES - received)
-                elapsed = time.monotonic() - start
-                if received >= DOWNLOAD_BYTES or elapsed >= 8:
-                    break
-            if received < 128_000:
-                raise ValueError('Прокси передал слишком мало данных.')
-            return received * 8 / max(time.monotonic() - start, 0.001) / 1_000_000
+        return download_speed(client)
+
+
+def download_speed(client: httpx.Client) -> float:
+    with client.stream('GET', DOWNLOAD_URL, params={'bytes': DOWNLOAD_BYTES},
+                       headers={'Accept-Encoding': 'identity'}) as response:
+        response.raise_for_status()
+        if response.headers.get('content-type', '').lower().split(';')[0] != 'application/octet-stream':
+            raise ValueError('Сервер не вернул данные для замера.')
+        start = time.monotonic()
+        received = 0
+        for chunk in response.iter_raw():
+            received += min(len(chunk), DOWNLOAD_BYTES - received)
+            elapsed = time.monotonic() - start
+            if received >= DOWNLOAD_BYTES or elapsed >= 8:
+                break
+        if received < 128_000:
+            raise ValueError('Прокси передал слишком мало данных.')
+        return received * 8 / max(time.monotonic() - start, 0.001) / 1_000_000

@@ -8,9 +8,11 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
 from qfluentwidgets import FluentIcon, PrimaryPushButton, PushButton as QPushButton, Theme
 from netscan.appearance import ChoiceBox as QComboBox
 
-from netscan.chain_checks import check_exit, show_chain_dialog
+from netscan.chain_checks import check_exit
+from netscan.native_picker import choose_native_chain
+from netscan.home_status import HomeStatus
 from netscan.source_ui import CLASSIC, SourceDialog
-from netscan.throne import GROUP, Throne, ThroneError
+from netscan.throne import GROUP, ROUTE, Throne, ThroneError
 
 
 def capture(client):
@@ -42,33 +44,43 @@ def restore(client, original):
         raise ThroneError('Throne ещё не восстановил исходное подключение. Повторите возврат.')
 
 
-def http_profile(client, address, options, include_credentials):
-    user = password = ''
-    # Probe the proxy's authentication challenge. Its Internet access is tested
-    # below via the actual Throne profile, including when a site blocks HTTP.
-    try:
-        with httpx.Client(proxy=f'http://{address}', trust_env=False, timeout=options.request_timeout) as probe:
-            with probe.stream('HEAD', 'http://example.com/') as response:
-                if response.status_code == 407:
-                    if not include_credentials or not options.username:
-                        raise ThroneError('Источник требует логин и пароль. Введите их в параметрах сканирования.')
-                    user, password = options.username, options.password
-    except httpx.ConnectError:
-        raise ThroneError(f'Нет соединения с источником {address}.') from None
-    except httpx.HTTPError:
-        pass
-    _, failed = client.import_addresses([address], user, password)
-    if failed:
-        raise ThroneError('Throne не принял HTTP-прокси.')
-    groups = {g['id'] for g in client.request('GET', 'groups')['groups']
-              if g['name'] == GROUP and not g.get('subscription') and not g.get('archived')}
-    for profile in client.profiles():
-        if (profile['group'] in groups and profile['name'] == f'NetScan {address}'
-                and profile['address'] == address):
-            if not check_exit(client, profile['id'], threading.Event()):
-                raise ThroneError('Источник не подтвердил выход в интернет. Можно сменить источник или проверить VPN через него.')
-            return profile['id']
-    raise ThroneError('Импортированный прокси не найден в Throne.')
+def http_profile(client, address, options, include_credentials, *, verify=True, native_id=None):
+    def find():
+        groups = {g['id'] for g in client.request('GET', 'groups')['groups']
+                  if g['name'] == GROUP and not g.get('subscription') and not g.get('archived')}
+        return next((p['id'] for p in client.profiles() if p['group'] in groups
+                     and p['type'] == 'http' and p['name'] == f'NetScan {address}'
+                     and p['address'] == address), None)
+
+    chains = client.native_chains(address, native_id) if native_id is not None else []
+    profile_id = chains[0][2][0]['id'] if chains else find()
+    if profile_id is None:
+        # Prefer Throne's saved credentials for an existing local HTTP source.
+        local_groups = {g['id'] for g in client.request('GET', 'groups')['groups']
+                        if not g.get('subscription') and not g.get('archived')}
+        profile_id = next((p['id'] for p in client.profiles()
+                           if p['type'] == 'http' and p['address'] == address and p['group'] in local_groups), None)
+    if profile_id is None:
+        user = password = ''
+        try:
+            with httpx.Client(proxy=f'http://{address}', trust_env=False, timeout=options.request_timeout) as probe:
+                with probe.stream('HEAD', 'http://example.com/') as response:
+                    if response.status_code == 407:
+                        if not include_credentials or not options.username:
+                            raise ThroneError('Источник требует логин и пароль. Введите их в параметрах сканирования.')
+                        user, password = options.username, options.password
+        except httpx.ConnectError:
+            if verify:
+                raise ThroneError(f'Нет соединения с источником {address}.') from None
+        except httpx.HTTPError:
+            pass
+        _, failed = client.import_addresses([address], user, password)
+        profile_id = None if failed else find()
+        if profile_id is None:
+            raise ThroneError('Не удалось добавить HTTP-прокси в Throne.')
+    if verify and not check_exit(client, profile_id, threading.Event()):
+        raise ThroneError('Источник не подтвердил выход в интернет. Можно сменить источник или проверить VPN через него.')
+    return profile_id
 
 
 class ConnectionPanel(QFrame):
@@ -77,6 +89,7 @@ class ConnectionPanel(QFrame):
         self.window = window
         self.address = window.settings.value('connection/hop', CLASSIC)
         self.chain_id = None
+        self.active_id = None
         self.mode = QComboBox()
         self.mode.addItem('Системный прокси', False)
         self.mode.addItem('TUN', True)
@@ -98,8 +111,11 @@ class ConnectionPanel(QFrame):
         self.source_hint = QLabel()
         self.source_hint.setObjectName('muted')
         source_actions.addWidget(self.source_hint, 1)
+        find = QPushButton('Найти автоматически')
+        find.clicked.connect(lambda: self.choose_source(True))
+        source_actions.addWidget(find)
         change = QPushButton('Сменить источник')
-        change.clicked.connect(self.choose_source)
+        change.clicked.connect(lambda: self.choose_source(False))
         source_actions.addWidget(change)
         first.addLayout(source_actions)
 
@@ -115,8 +131,8 @@ class ConnectionPanel(QFrame):
         self.vpn_hint.setWordWrap(True)
         self.vpn_hint.setObjectName('muted')
         vpn_actions.addWidget(self.vpn_hint, 1)
-        self.remove_vpn = QPushButton('Убрать VPN')
-        self.remove_vpn.clicked.connect(self.clear_chain)
+        self.remove_vpn = QPushButton('Включить VPN')
+        self.remove_vpn.clicked.connect(self.toggle_vpn)
         vpn_actions.addWidget(self.remove_vpn)
         self.choose = QPushButton('Добавить VPN')
         self.choose.clicked.connect(self.choose_chain)
@@ -131,6 +147,8 @@ class ConnectionPanel(QFrame):
         self.status.setObjectName('muted')
         self.status.setWordWrap(True)
         footer.addWidget(self.status)
+        self.live = HomeStatus(self)
+        footer.addWidget(self.live)
         actions = QHBoxLayout()
         self.enable = PrimaryPushButton(FluentIcon.POWER_BUTTON, 'Включить интернет')
         self.enable.setMinimumHeight(48)
@@ -162,45 +180,44 @@ class ConnectionPanel(QFrame):
         layout.addStretch(1)
         return card, layout
 
-    def choose_source(self):
-        dialog = SourceDialog(self.window, self.address)
+    def choose_source(self, automatic=False):
+        dialog = SourceDialog(self.window, self.address, auto_search=automatic)
         accepted = dialog.exec()
-        address, add_vpn = dialog.address, dialog.add_vpn
+        address = dialog.address
         if not dialog.worker:
             dialog.deleteLater()
         if accepted and address:
             self.set_source(address)
-            if add_vpn:
-                self.choose_chain()
-            else:
-                self.clear_chain()
 
     def set_source(self, address):
         if address != self.address:
             self.address = address
             self.window.settings.setValue('connection/hop', address)
             self.clear_chain()
+            self.live.refresh()
         self.update_targets()
 
     def update_targets(self):
         settings = self.window.settings
-        self.chain_id = settings.value('connection/chain_id', type=int) if settings.contains('connection/chain_id') else None
+        self.chain_id = settings.value('connection/native_id', type=int) if settings.contains('connection/native_id') else None
         self.source_label.setText(self.address)
         self.source_hint.setText('Классический академический прокси' if self.address == CLASSIC else 'Выбранный HTTP-прокси')
-        self.vpn_label.setText(settings.value('connection/chain_name', 'Без VPN') if self.chain_id is not None else 'Без VPN')
+        self.vpn_label.setText(settings.value('connection/native_name', 'Без VPN') if self.chain_id is not None else 'Без VPN')
         self.vpn_hint.setText('Трафик пойдёт через источник и выбранный VPN.' if self.chain_id is not None
                               else 'По желанию. Можно подключиться только через источник.')
         self.choose.setText('Сменить VPN' if self.chain_id is not None else 'Добавить VPN в цепочку')
         self.remove_vpn.setVisible(self.chain_id is not None)
+        self.remove_vpn.setText('Выключить VPN' if self.active_id == self.chain_id else 'Включить VPN')
 
     def clear_chain(self):
-        self.window.settings.remove('connection/chain_id')
-        self.window.settings.remove('connection/chain_name')
+        self.window.settings.remove('connection/native_id')
+        self.window.settings.remove('connection/native_name')
         self.update_targets()
 
     def set_chain(self, profile_id, name):
-        self.window.settings.setValue('connection/chain_id', profile_id)
-        self.window.settings.setValue('connection/chain_name', name)
+        self.window.settings.setValue('connection/native_id', profile_id)
+        self.window.settings.setValue('connection/native_name', name)
+        self.window.settings.setValue('connection/use_vpn', True)
         self.update_targets()
 
     def refresh(self):
@@ -211,22 +228,16 @@ class ConnectionPanel(QFrame):
 
         def run():
             client = Throne(*options)
-            groups = client.request('GET', 'groups')['groups']
-            return (client.snapshot(), client.profiles()), groups
+            return client.snapshot(), client.profiles()
 
-        def ready(value):
-            reply, groups = value
-            chain_groups = {g['id'] for g in groups if g['name'] == 'NetScan — цепочки'
-                            and not g.get('subscription') and not g.get('archived')}
-            selected = self.chain_id
-            if selected is not None and not any(p['id'] == selected and p['group'] in chain_groups
-                                                for p in reply[1]):
+        def ready(reply):
+            (status, _), profiles = reply
+            if self.chain_id is not None and not any(p['id'] == self.chain_id and p['type'] == 'chain' for p in profiles):
                 self.clear_chain()
-            (status, _), _profiles = reply
+            self.active_id = (status.get('profile') or {}).get('id')
             self.window.routes.snapshot_received(reply)
             self.update_targets()
-            profile = status.get('profile') or {}
-            self.status.setText(profile.get('name', 'Throne готов к подключению'))
+            self.live.refresh()
 
         self.window.run_task(run, ready, self.failed)
 
@@ -234,7 +245,7 @@ class ConnectionPanel(QFrame):
         if self.window.task_running():
             self.status.setText('Дождитесь завершения текущей операции.')
             return None
-        selected = show_chain_dialog(self.window, None, self, first_hop=self.address)
+        selected = choose_native_chain(self.window, self.address, self)
         if selected:
             self.set_chain(*selected)
         return selected
@@ -243,20 +254,40 @@ class ConnectionPanel(QFrame):
         self.reset.setVisible(self.window.settings.contains('connection/original'))
         self.status.setText(message)
 
-    def connect_selected(self):
+    def toggle_vpn(self):
+        if self.chain_id is not None:
+            self.connect_selected(use_vpn=self.active_id != self.chain_id)
+
+    def connect_selected(self, *, use_vpn=None):
         address = self.address
-        target = self.chain_id
+        if self.window.task_running():
+            self.status.setText('Дождитесь завершения текущей операции.')
+            return
+        if use_vpn is None:
+            use_vpn = self.window.settings.value('connection/use_vpn', True, type=bool)
+        native_id = self.chain_id
+        target = native_id if use_vpn else None
         options = self.window.routes.client_options()
         probe = self.window.options()
         credentials = self.window.include_credentials.isChecked()
         tun = self.mode.currentData()
         location, fmt = self.window.settings.fileName(), self.window.settings.format()
-
+        previous = self.window.settings.value('throne/previous', -1, type=int)
+        migrate = None
+        if self.window.routes.enabled:
+            try:
+                policy = self.window.routes.policy()
+                if policy:
+                    migrate = self.window.routes.policy_applier(policy)
+            except ValueError:
+                pass
         def run():
             client = Throne(*options)
             profile = target
             if target is None:
-                profile = http_profile(client, address, probe, credentials)
+                profile = http_profile(client, address, probe, credentials, native_id=native_id)
+            elif not client.native_chains(address, target):
+                raise ThroneError('В выбранной цепочке изменился источник. Выберите VPN заново.')
             before = capture(client)
             settings = QSettings(location, fmt)
             key = 'connection/original'
@@ -279,6 +310,20 @@ class ConnectionPanel(QFrame):
                 status = client.request('GET', 'status')
                 if status['state'] != 'running' or (status.get('profile') or {}).get('id') != profile:
                     raise ThroneError('Throne не подтвердил запуск профиля.')
+                current_route = status.get('route') or {}
+                active_route = next((r for r in client.request('GET', 'routes')['routes'] if r['active']), {})
+                if active_route.get('name') == ROUTE:
+                    if current_route.get('id') != active_route['id']:
+                        raise ThroneError('У группы выбранного профиля свой маршрут. В Throne выберите для неё общий маршрут.')
+                    bound_address = client.owned.settings.value('route_source')
+                    binding = f'{address}/{native_id}'
+                    if not bound_address:
+                        if not migrate:
+                            raise ThroneError('Обновите прежний маршрут в разделе «Маршруты».')
+                        migrate(client, previous, self.window.throne_previous.emit)
+                    elif bound_address != binding:
+                        client.rebind_route(active_route, binding, lambda: http_profile(
+                            client, address, probe, credentials, verify=False, native_id=native_id), profile)
                 original['instance'] = instance
                 original['applied'] = {'profile': profile, 'route': before['route'],
                                        'tun': status['tun'], 'system_proxy': status['system_proxy']}
@@ -287,15 +332,22 @@ class ConnectionPanel(QFrame):
             except ThroneError as error:
                 try:
                     restore(client, before)
+                    if before['profile'] is not None and client.request('GET', 'status').get('restart_needed'):
+                        client.request('PUT', 'connection', {'profile': before['profile'], 'restart': True})
                 except ThroneError:
                     raise ThroneError('Не удалось подключиться и восстановить состояние. Нажмите «Вернуть обычный режим».') from None
                 if fresh:
                     settings.remove(key)
                     settings.sync()
                 raise error
-            return status['profile']['name']
+            return status['profile']
 
-        def done(name):
+        def done(profile):
+            self.active_id = profile['id']
+            self.window.settings.setValue('connection/use_vpn', use_vpn)
+            self.update_targets()
+            self.live.refresh()
+            name = profile['name']
             self.reset.setVisible(True)
             self.status.setText(f'Подключено • {name}')
 
@@ -322,6 +374,9 @@ class ConnectionPanel(QFrame):
             self.window.settings.remove('connection/original')
             self.window.settings.sync()
             self.reset.setVisible(False)
+            self.active_id = (value[0][0].get('profile') or {}).get('id')
+            self.update_targets()
+            self.live.refresh()
             self.status.setText('Обычный режим восстановлен')
 
         if self.window.run_task(run, done, self.failed):

@@ -92,3 +92,9 @@ Checked initial setup, scanner-only navigation, clipboard reconnect, saved onlin
 ## 2026-12-09 · Guided connection (0.6.0)
 
 The full-height Home page offers a source picker with automatic discovery in the configured primary subnet and manual IPv4/port input. Its second step offers a VPN from any local or subscription group. Explicitly selected addresses persist independently of scan history. Group tests use Throne to verify the configured path; a URL probe can confirm access if exit IP lookup fails. Subscriptions can open local groups and test individual profiles. Routes include an offline snapshot of all three upstream lists and an atomic manual refresh pinned to one commit. The update uses the repository's Atom feed to work without an authenticated GitHub API quota.
+
+## 2026-12-09 · Native chains and academic routing (0.7.0)
+
+On feat/native-chain-control, Home selects existing Throne Chain Proxy profiles that start with the chosen HTTP source. Turning VPN off switches to its HTTP hop. The global NetScan rules profile directs the selected RU domains and allowlist networks to that hop, and other destinations use the active profile. The source picker checks classic first. Subscription tests show individual outcomes and create only temporary diagnostic profiles. Home reads the live Throne inbound to check internet and download speed. The Linux launcher uses the installed desktop application's data directory.
+
+Validated the desktop API can read the existing HTTP → Xray VLESS chain. Isolated Throne 1.4.1 traffic checks covered the academic domain, its subdomain and the default outbound. The user's live TUN was not switched.

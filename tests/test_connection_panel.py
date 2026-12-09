@@ -63,11 +63,11 @@ def test_home_preferences_roundtrip_and_first_hop_invalidation(tmp_path, monkeyp
     panel.mode.setCurrentIndex(0)
     hops = []
 
-    def choose(_window, _group, _parent, first_hop):
+    def choose(_window, first_hop, _parent):
         hops.append(first_hop)
         return 42, 'VPN'
 
-    monkeypatch.setattr('netscan.connection_ui.show_chain_dialog', choose)
+    monkeypatch.setattr('netscan.connection_ui.choose_native_chain', choose)
     panel.choose_chain()
     assert hops == [address]
     window.settings.sync()
@@ -86,3 +86,70 @@ def test_home_preferences_roundtrip_and_first_hop_invalidation(tmp_path, monkeyp
     assert reopened.address == address
     assert reopened.chain_id == 42
     window.close()
+
+
+def test_native_chain_keeps_real_first_hop_and_its_credentials():
+    from types import SimpleNamespace
+    from netscan.connection_ui import http_profile
+    from netscan.throne import Throne
+
+    address = '10.0.0.1:3128'
+    profiles = [
+        {'id': 8, 'group': 1, 'type': 'http', 'address': address, 'name': 'Мой HTTP'},
+        {'id': 9, 'group': 2, 'type': 'vless', 'address': 'vpn.example:443', 'name': 'VPN'},
+        {'id': 20, 'group': 1, 'type': 'chain', 'address': '', 'name': 'Правильный порядок'},
+        {'id': 21, 'group': 1, 'type': 'chain', 'address': '', 'name': 'Обратный порядок'},
+    ]
+    class API:
+        native_chains = Throne.native_chains
+
+        def profiles(self):
+            return profiles
+
+        def request(self, method, path):
+            assert method == 'GET'
+            if path == 'groups':
+                return {'groups': [{'id': 1, 'name': 'Мои'}, {'id': 2, 'name': 'Подписка'}]}
+            return {'outbound': {'list': [8, 9] if path == 'profiles/20/config' else [9, 8]}}
+
+    api = API()
+    assert [chain['id'] for chain, _, _ in api.native_chains(address)] == [20]
+    assert http_profile(api, address, SimpleNamespace(), False, verify=False, native_id=20) == 8
+
+
+def test_global_split_route_keeps_dns_and_user_overrides():
+    from netscan.throne import route_rules
+    dns = {'attributes': {'action': 'hijack-dns'}}
+    old = {'attributes': {'action': 'route', 'outbound': -2}}
+    rules = route_rules({'rules': [dns, old]}, {'example.ru': None, 'cdn.example.ru': -2,
+                                               '192.0.2.0/24': None}, source_id=8)
+    assert rules[0] == dns and old not in rules
+    assert [rule['attributes']['outbound'] for rule in rules[1:]] == [-2, 8, 8]
+    assert len({rule['name'] for rule in rules[1:]}) == 3
+
+
+def test_rebind_rolls_back_rule_if_restart_fails():
+    import pytest
+    from types import SimpleNamespace
+    from netscan.throne import Throne, ThroneError
+
+    original = {'name': 'NetScan', 'rules': [
+        {'name': 'NetScan: источник 1', 'attributes': {'outbound': 6}},
+        {'name': 'NetScan: 2', 'attributes': {'outbound': 7}}]}
+    writes = []
+
+    class API:
+        owned = SimpleNamespace(matches=lambda *_: True, remember=lambda *_: None)
+
+        def request(self, method, path, body=None):
+            if path == 'connection':
+                raise ThroneError('restart failed')
+            if method == 'GET':
+                return original
+            writes.append(body)
+            return {'route': {'id': 42}}
+
+    with pytest.raises(ThroneError, match='restart failed'):
+        Throne.rebind_route(API(), {'id': 42}, 'new', lambda: 10, 8)
+    assert [r['attributes']['outbound'] for r in writes[0]['rules']] == [10, 7]
+    assert writes[-1] == original

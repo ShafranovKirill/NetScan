@@ -1,5 +1,10 @@
 """Local Throne connection, startup choice and scoped cleanup."""
 import json
+import os
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -8,7 +13,53 @@ from qfluentwidgets import PrimaryPushButton
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from netscan.connection_ui import capture, restore
-from netscan.throne import Throne, ThroneError
+from netscan.throne import Throne, ThroneError, find_cli
+
+
+def api_listening(port):
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=.15):
+            return True
+    except OSError:
+        return False
+
+
+def launch_throne():
+    try:
+        directory = Path(find_cli()).resolve().parent
+    except ThroneError:
+        return False
+    for name in ('Throne.exe', 'Throne', 'throne'):
+        binary = directory / name
+        if binary.is_file():
+            break
+    else:
+        return False
+    if sys.platform.startswith('linux'):
+        for entry in Path('/proc').iterdir():
+            if entry.name.isdecimal():
+                try:
+                    if (entry / 'exe').samefile(binary):
+                        return False
+                except OSError:
+                    continue
+    env = os.environ.copy()
+    if getattr(sys, 'frozen', False):
+        if env.get('LD_LIBRARY_PATH_ORIG'):
+            env['LD_LIBRARY_PATH'] = env['LD_LIBRARY_PATH_ORIG']
+        else:
+            env.pop('LD_LIBRARY_PATH', None)
+    args = [str(binary)]
+    if sys.platform.startswith('linux') and directory == Path('/opt/Throne'):
+        args.append('-appdata')
+        env['PATH'] = str(directory) + os.pathsep + env.get('PATH', '')
+    try:
+        subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=os.name != 'nt')
+    except OSError:
+        return False
+    return True
 
 
 class ThronePage(QWidget):
@@ -39,7 +90,18 @@ class ThronePage(QWidget):
             QTimer.singleShot(200, self.startup)
             return
         self.checking_startup = True
+        port_field = getattr(self.window.routes, 'api_port', None)
+        if port_field and not api_listening(port_field.value()) and launch_throne():
+            self.status.setText('Запускаем Throne…')
+            self.wait_for_api(port_field.value(), time.monotonic() + 8)
+            return
         self.window.routes.refresh()
+
+    def wait_for_api(self, port, deadline):
+        if api_listening(port) or time.monotonic() >= deadline:
+            self.window.routes.refresh()
+        else:
+            QTimer.singleShot(300, lambda: self.wait_for_api(port, deadline))
 
     def open_connection(self):
         if self.dialog:

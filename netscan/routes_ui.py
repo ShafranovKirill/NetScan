@@ -13,7 +13,7 @@ from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox
 from netscan.appearance import ChoiceBox as QComboBox
 from netscan import mobile_lists
 from netscan.preferences import load_throne_key, save_throne_key
-from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, normalize_domain
+from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, ThroneError, normalize_domain
 
 
 class RoutesPage(QWidget):
@@ -25,6 +25,11 @@ class RoutesPage(QWidget):
         self.enabled = False
         self.checked_keyring = False
         self.selected_services = self.settings.value('throne/services', list(SERVICE_DOMAINS), type=list)
+        if not self.settings.contains('throne/services_version'):
+            if set(self.selected_services) == set(SERVICE_DOMAINS) - {'CTF Cup'}:
+                self.selected_services.append('CTF Cup')
+                self.settings.setValue('throne/services', self.selected_services)
+            self.settings.setValue('throne/services_version', 2)
         try:
             self.overrides = json.loads(self.settings.value('throne/overrides', '{}'))
         except (ValueError, TypeError):
@@ -105,7 +110,7 @@ class RoutesPage(QWidget):
         layout.addWidget(extra)
         extra.setVisible(bool(self.overrides or self.settings.value('throne/direct', '')))
         self.direct = QPlainTextEdit(self.settings.value('throne/direct', ''))
-        self.direct.setPlaceholderText('Дополнительные домены напрямую, по одному на строку')
+        self.direct.setPlaceholderText('Домены через академический источник, по одному на строку')
         extra_layout.addWidget(self.direct, 1)
 
         custom = QHBoxLayout()
@@ -277,12 +282,28 @@ class RoutesPage(QWidget):
             mobile = mobile_lists.snapshot()
             domains.extend(mobile['domains'])
         domains.extend(normalize_domain(line) for line in self.direct.toPlainText().splitlines() if line.strip())
-        policy = {domain: -2 for domain in domains
+        policy = {domain: None for domain in domains
                   if not any(domain == override or domain.endswith('.' + override) for override in self.overrides)}
         if self.mobile.isChecked():
-            policy.update(dict.fromkeys(mobile['networks'], -2))
+            policy.update(dict.fromkeys(mobile['networks']))
         policy.update({domain: target['id'] for domain, target in self.overrides.items()})
         return policy
+
+    def policy_applier(self, policy):
+        from netscan.connection_ui import http_profile
+        address = self.window.connection_panel.address
+        native_id = self.window.connection_panel.chain_id
+        options = self.window.options()
+        credentials = self.window.include_credentials.isChecked()
+
+        def apply(client, previous, remember):
+            source = http_profile(client, address, options, credentials, verify=False, native_id=native_id) if None in policy.values() else None
+            profiles = client.profiles()
+            if set(policy.values()) - {None, -1, -2} - {p['id'] for p in profiles}:
+                raise ThroneError('Один из назначенных профилей удалён из Throne. Замените его в правилах.')
+            return client.activate(policy, previous, remember, source_id=source, source_address=f'{address}/{native_id}')
+
+        return apply
 
     def snapshot_received(self, value):
         (status, routes), profiles = value
@@ -347,13 +368,11 @@ class RoutesPage(QWidget):
             return
         options = self.client_options()
         previous = self.settings.value('throne/previous', -1, type=int)
+        apply = self.policy_applier(policy)
 
         def run():
             client = Throne(*options)
-            profiles = client.profiles()
-            if set(policy.values()) - {-1, -2} - {p['id'] for p in profiles}:
-                raise RuntimeError('Один из назначенных профилей удалён из Throne. Замените его в правилах.')
-            return client.activate(policy, previous, self.window.throne_previous.emit), profiles
+            return apply(client, previous, self.window.throne_previous.emit), client.profiles()
 
         basic = self.basic.isChecked()
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ from netscan.sharing import throne_address_links
 GROUP = 'NetScan'
 ROUTE = 'NetScan — маршруты'
 SERVICE_DOMAINS = {
+    'CTF Cup': ('ctfcup.online',),
     'Яндекс': ('yandex.ru', 'ya.ru', 'yastatic.net'),
     'VK и VK Видео': ('vk.com', 'vk.ru', 'vkvideo.ru', 'vkuser.net', 'userapi.com'),
     'Одноклассники': ('ok.ru',),
@@ -66,30 +68,29 @@ def load_mobile_domains():
                               for line in lines if line.strip() and not line.startswith('#')))
 
 
-def route_rules(base, domains):
-    """Apply specific domains before broader bypasses and preserve core preprocessing."""
-    original = base.get('rules', [])
-    before, after = [], []
-    for rule in original:
-        action = rule.get('attributes', {}).get('action')
-        target = before if not after and action in {'sniff', 'hijack-dns', 'resolve'} else after
-        target.append(rule)
+def route_rules(base, domains, source_id=None):
+    """Keep DNS preprocessing, then split matched traffic from the default profile."""
+    before = [rule for rule in base.get('rules', [])
+              if rule.get('attributes', {}).get('action') in {'sniff', 'hijack-dns', 'resolve'}]
     managed = []
-    networks = [key for key in domains if '/' in key]
+    networks = {}
+    previous_target = object()
     for domain, outbound in sorted(domains.items(), key=lambda item: -item[0].count('.')):
         if '/' in domain:
+            networks.setdefault(outbound, []).append(domain)
             continue
-        if managed and managed[-1]['attributes']['outbound'] == outbound:
+        if managed and previous_target == outbound:
             managed[-1]['attributes']['domain_suffix'].append(domain)
             continue
+        previous_target = outbound
         managed.append({
-            'type': 'custom', 'name': f'NetScan: {len(managed) + 1}', 'disabled': False,
-            'attributes': {'action': 'route', 'domain_suffix': [domain], 'outbound': outbound},
+            'type': 'custom', 'name': f'NetScan: источник {len(managed) + 1}' if outbound is None else f'NetScan: {len(managed) + 1}', 'disabled': False,
+            'attributes': {'action': 'route', 'domain_suffix': [domain], 'outbound': source_id if outbound is None else outbound},
         })
-    if networks:
-        managed.append({'type': 'custom', 'name': 'NetScan: IP', 'disabled': False,
-                        'attributes': {'action': 'route', 'ip_cidr': networks, 'outbound': -2}})
-    return before + managed + after
+    for outbound, cidrs in networks.items():
+        managed.append({'type': 'custom', 'name': 'NetScan: источник IP' if outbound is None else f'NetScan: IP {outbound}', 'disabled': False,
+                        'attributes': {'action': 'route', 'ip_cidr': cidrs, 'outbound': source_id if outbound is None else outbound}})
+    return before + managed
 
 
 class Throne:
@@ -158,6 +159,24 @@ class Throne:
     def profiles(self):
         return self.request('GET', 'profiles')['profiles']
 
+    def native_chains(self, address, selected=None):
+        profiles = {p['id']: p for p in self.profiles()}
+        groups = {g['id']: g['name'] for g in self.request('GET', 'groups')['groups']
+                  if not g.get('archived')}
+        result = []
+        for profile in profiles.values():
+            if profile['type'] != 'chain' or profile['group'] not in groups:
+                continue
+            if selected is not None and profile['id'] != selected:
+                continue
+            config = self.request('GET', f'profiles/{profile["id"]}/config')
+            hops = [profiles.get(identifier) for identifier in config['outbound'].get('list', [])]
+            if (len(hops) < 2 or not all(hops) or hops[0]['address'] != address
+                    or hops[0]['type'] != 'http'):
+                continue
+            result.append((profile, groups[profile['group']], hops))
+        return result
+
     def import_proxies(self, results, username, password):
         return self.import_addresses([r.address for r in results if r.working], username, password)
 
@@ -180,7 +199,9 @@ class Throne:
             raise ThroneError('Импорт выполняется в Throne. Обновите список перед повтором.')
         return reply['imported'], reply.get('failed', 0)
 
-    def activate(self, domains, previous_id, remember):
+    def activate(self, domains, previous_id, remember, *, source_id=None, source_address=None):
+        if None in domains.values() and source_id is None:
+            raise ThroneError('Выберите источник для маршрутизации.')
         status, routes = self.snapshot()
         active = next((route for route in routes if route['active']), None)
         if not active:
@@ -195,7 +216,9 @@ class Throne:
             raise ThroneError('Выберите исходный профиль Throne с обычными правилами.')
         detail = self.request('GET', f'routes/{base_id}')
         body = {key: detail[key] for key in BASE_FIELDS if key in detail}
-        body.update(name=ROUTE, rules=route_rules(detail, domains))
+        # Only preprocessing belongs to the new split route. Other traffic uses
+        # Throne's selected profile (the HTTP source or its native VPN chain).
+        body.update(name=ROUTE, default_outbound=-1, rules=route_rules(detail, domains, source_id))
         if managed:
             if not self.owned.matches('routes', managed):
                 raise ThroneError('Маршрут NetScan изменён или создан ранее. Переименуйте его в Throne, чтобы сохранить и создать новый.')
@@ -208,7 +231,31 @@ class Throne:
             self.request('PUT', 'routes/active', {'id': route['id']})
         elif status['state'] == 'running':
             self.request('PUT', 'connection', {'profile': status['profile']['id'], 'restart': True})
+        if source_address is not None:
+            self.owned.settings.setValue('route_source', source_address)
         return self.snapshot()
+
+    def rebind_route(self, route, binding, get_source_id, profile_id):
+        if not self.owned.matches('routes', route):
+            raise ThroneError('Профиль маршрутизации изменён в Throne. Проверьте правила в разделе «Маршруты».')
+        path = f'routes/{route["id"]}'
+        detail = self.request('GET', path)
+        previous = {key: detail[key] for key in (*BASE_FIELDS, 'rules', 'name') if key in detail}
+        body = deepcopy(previous)
+        affected = [rule for rule in body['rules'] if rule.get('name', '').startswith('NetScan: источник ')]
+        if affected:
+            ident = get_source_id()
+            for rule in affected:
+                rule['attributes']['outbound'] = ident
+            updated = self.request('PUT', path, body)['route']
+            try:
+                self.request('PUT', 'connection', {'profile': profile_id, 'restart': True})
+                self.owned.remember('routes', updated)
+            except ThroneError:
+                restored = self.request('PUT', path, previous)['route']
+                self.owned.remember('routes', restored)
+                raise
+        self.owned.settings.setValue('route_source', binding)
 
     def deactivate(self, previous_id):
         _, routes = self.snapshot()

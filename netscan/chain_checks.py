@@ -8,10 +8,12 @@ import threading
 import time
 from uuid import uuid4
 
-from PySide6.QtCore import Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QColor
 from netscan.appearance import ChoiceBox as QComboBox
 from qfluentwidgets import LineEdit, PushButton as QPushButton
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QVBoxLayout
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHeaderView, QHBoxLayout, QLabel,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from netscan.throne import Throne, ThroneError
 
@@ -171,7 +173,7 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
             prefix = f'{group_name} · {name} (#{node["id"]})'
             if node['type'] not in ('vless', 'trojan', 'xrayvless', 'http', 'socks', 'socks5'):
                 udp_node = node['type'] in ('hysteria', 'hysteria2', 'tuic', 'wireguard')
-                progress(prefix, 'Нужен UDP, HTTP CONNECT поддерживает TCP' if udp_node else 'Протокол не поддерживается', '')
+                progress(prefix, 'Нужен UDP, HTTP CONNECT поддерживает TCP' if udp_node else 'Протокол не поддерживается', False)
                 continue
             try:
                 config = client.request('GET', f'profiles/{node["id"]}/config')['outbound']
@@ -185,7 +187,7 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
                         response = conn.getresponse()
                         if response.status == 407:
                             if not include_credentials or not options.username:
-                                progress(prefix, 'Первый сервер требует логин и пароль', '')
+                                progress(prefix, 'Первый сервер требует логин и пароль', False)
                                 continue
                             node_hop = dict(hop, users=[{'user': options.username, 'pass': options.password}])
                     except (OSError, ValueError, http.client.HTTPException):
@@ -194,10 +196,10 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
                         conn.close()
                 payload = build_payload(config, node_hop, f'{name} через {address}')
             except ThroneError as exc:
-                progress(prefix, str(exc), '')
+                progress(prefix, str(exc), False)
                 continue
             except (KeyError, Unsupported):
-                progress(prefix, 'Параметры узла не поддерживаются', '')
+                progress(prefix, 'Параметры узла не поддерживаются', False)
                 continue
             try:
                 profile_id = import_payload(client, temporary, payload)
@@ -205,9 +207,9 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
             except ThroneError as exc:
                 if stop.is_set():
                     break
-                progress(prefix, str(exc), '')
+                progress(prefix, str(exc), False)
                 continue
-            progress(prefix, exit_ip or 'Профиль не подтвердил выход в интернет', payload if exit_ip else '')
+            progress(prefix, exit_ip or 'Профиль не подтвердил выход в интернет', bool(exit_ip))
     finally:
         active = client.request('GET', 'status').get('profile') or {}
         if active.get('group') == temporary:
@@ -216,7 +218,7 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
 
 
 class ChainDialog(QDialog):
-    row_ready = Signal(str, str, str)
+    row_ready = Signal(str, str, bool)
 
     def __init__(self, window, group_id, parent, first_hop=None, direct=False):
         super().__init__(parent)
@@ -226,12 +228,10 @@ class ChainDialog(QDialog):
         self.checking = False
         self.restart = False
         self.fixed_hop = first_hop
-        self.selection = None
-        self.pending_save = None
         self.rows = {}
         self.node_ids = {}
-        self.setWindowTitle('Профили Throne' if direct else 'Добавить VPN в цепочку')
-        self.resize(650, 485)
+        self.setWindowTitle('Профили Throne' if direct else 'Проверка через источник')
+        self.resize(860, 565)
         layout = QVBoxLayout(self)
         self.hop = QComboBox()
         for address in dict.fromkeys(['10.0.0.1:3128', *(r.address for r in window.results if r.working)]):
@@ -251,24 +251,30 @@ class ChainDialog(QDialog):
         self.groups.setVisible(group_id is None)
         filters.insertWidget(0, self.groups)
         layout.addLayout(filters)
-        self.list = QListWidget()
+        self.list = QTableWidget(0, 3)
+        self.list.setHorizontalHeaderLabels(['Профиль', 'Подробности проверки', 'Результат'])
+        self.list.verticalHeader().hide()
+        self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.list.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.list)
         self.note = QLabel('Загружаем профили из Throne…')
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
         buttons = QHBoxLayout()
         self.start = QPushButton('Проверить по очереди')
-        self.add = QPushButton('Добавить выбранную цепочку')
-        self.add.setVisible(not direct)
         self.single = QPushButton('Проверить выбранный')
         self.single.setVisible(direct)
-        self.add.setEnabled(False)
         self.cancel = QPushButton('Остановить')
         self.cancel.setEnabled(False)
-        for button in (self.start, self.single, self.add, self.cancel):
+        for button in (self.start, self.single, self.cancel):
             buttons.addWidget(button)
         layout.addLayout(buttons)
-        self.payloads = []
+        self.pending_rows = set()
         self.stop = threading.Event()
         self.busy = False
         self.auto = QTimer(self)
@@ -277,9 +283,8 @@ class ChainDialog(QDialog):
         self.start.clicked.connect(lambda: self.check())
         self.single.clicked.connect(lambda: self.check(single=True))
         self.cancel.clicked.connect(self.pause_checks)
-        self.add.clicked.connect(self.save)
         self.row_ready.connect(self.show_row)
-        self.list.currentRowChanged.connect(self.update_buttons)
+        self.list.itemSelectionChanged.connect(self.update_buttons)
         self.hop.currentTextChanged.connect(self.change_hop)
         self.search.textChanged.connect(self.filter_nodes)
         self.groups.currentIndexChanged.connect(self.filter_nodes)
@@ -292,7 +297,7 @@ class ChainDialog(QDialog):
             for node, group_name in nodes:
                 name = f'{group_name} · {node["name"]} (#{node["id"]})'
                 self.node_ids[name] = (node['group'], node['id'])
-                self.show_row(name, 'Не проверен', '')
+                self.set_result(name, 'Не проверен')
             if self.group_id is None and self.groups.count() > 1:
                 self.groups.setCurrentIndex(1)
             self.filter_nodes()
@@ -308,51 +313,62 @@ class ChainDialog(QDialog):
         search = self.search.text().strip().casefold()
         for name, row in self.rows.items():
             hidden = (group is not None and self.node_ids[name][0] != group) or search not in name.casefold()
-            self.list.item(row).setHidden(hidden)
+            self.list.setRowHidden(row, hidden)
         self.update_buttons()
 
     def visible_ids(self):
-        return {self.node_ids[name][1] for name, row in self.rows.items() if not self.list.item(row).isHidden()}
+        return {self.node_ids[name][1] for name, row in self.rows.items() if not self.list.isRowHidden(row)}
 
     def change_hop(self, address):
         if self.fixed_hop is None:
             self.window.settings.setValue('chain/first_hop', address)
         for name, row in self.rows.items():
-            self.payloads[row] = ''
-            self.list.item(row).setText(name + ' · Не проверен')
+            self.set_result(name, 'Не проверен')
         self.update_buttons()
 
     def update_buttons(self, *_):
         row = self.list.currentRow()
-        self.add.setEnabled((not self.busy or self.checking) and self.pending_save is None and row >= 0 and not self.list.item(row).isHidden() and bool(self.payloads[row]))
-        self.single.setEnabled(not self.busy and row >= 0 and not self.list.item(row).isHidden())
+        self.single.setEnabled(not self.busy and row >= 0 and not self.list.isRowHidden(row))
         self.start.setEnabled(not self.busy and bool(self.visible_ids()))
         self.groups.setEnabled(not self.busy or self.checking)
         self.search.setEnabled(not self.busy)
         self.cancel.setEnabled(self.busy)
         self.hop.setEnabled(not self.busy and self.fixed_hop is None)
 
-    def show_row(self, name, status, payload):
-        if name not in self.node_ids:
-            return  # The subscription changed after the list was loaded.
-        if name in self.rows:
-            row = self.rows[name]
-            self.payloads[row] = payload
-            self.list.item(row).setText(f'{name}  ·  {status}')
-            self.update_buttons()
-            return
-        self.rows[name] = len(self.payloads)
-        self.payloads.append(payload)
-        self.list.addItem(f'{name}  ·  {status}')
+    def set_result(self, name, status, detail=''):
+        if name not in self.rows:
+            row = self.list.rowCount()
+            self.list.insertRow(row)
+            self.rows[name] = row
+            self.list.setItem(row, 0, QTableWidgetItem(name))
+        row = self.rows[name]
+        details = QTableWidgetItem(detail)
+        details.setToolTip(detail)
+        self.list.setItem(row, 1, details)
+        outcome = QTableWidgetItem(status)
+        outcome.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        colors = {'Доступен': '#77d79e', 'Ошибка': '#ff9898'}
+        if status in colors:
+            outcome.setForeground(QColor(colors[status]))
+        self.list.setItem(row, 2, outcome)
+
+    def show_row(self, name, detail, success):
+        if name in self.node_ids:
+            self.pending_rows.discard(name)
+            self.set_result(name, 'Доступен' if success else 'Ошибка', detail)
 
     def finish(self, message):
         self.busy = False
         self.checking = False
         self.update_buttons()
         self.note.setText(message)
-        if self.pending_save and not self.closing:
-            self.auto.start(50)
-        elif self.restart and not self.closing:
+        for name in self.pending_rows:
+            if self.stop.is_set():
+                self.set_result(name, 'Не проверен')
+            else:
+                self.set_result(name, 'Ошибка', message)
+        self.pending_rows.clear()
+        if self.restart and not self.closing:
             self.restart = False
             self.auto.start(100)
         if self.closing:
@@ -374,14 +390,6 @@ class ChainDialog(QDialog):
 
     def auto_check(self):
         if self.closing or self.busy or not self.isVisible():
-            return
-        if self.pending_save:
-            if self.window.task_running():
-                self.auto.start(50)
-            else:
-                payload, row = self.pending_save
-                self.pending_save = None
-                self.save_payload(payload, row)
             return
         if not self.visible_ids():
             self.note.setText('В этой группе нет подходящих профилей.')
@@ -410,10 +418,13 @@ class ChainDialog(QDialog):
                     if self.stop.is_set():
                         break
                     try:
-                        status = check_exit(client, ident, self.stop) or 'Выход в интернет не подтверждён'
+                        result = check_exit(client, ident, self.stop)
+                        status = result or 'Выход в интернет не подтверждён'
                     except ThroneError as exc:
+                        result = ''
                         status = str(exc)
-                    self.row_ready.emit(name, status, '')
+                    if not self.stop.is_set():
+                        self.row_ready.emit(name, status, bool(result))
                 return
             verify_group(Throne(*opts), self.group_id, address, probe, credentials, self.stop, self.row_ready.emit, selected_ids)
 
@@ -421,46 +432,10 @@ class ChainDialog(QDialog):
             self.busy = True
             self.checking = True
             for name, _ in rows:
-                self.show_row(name, 'В очереди', '')
+                self.pending_rows.add(name)
+                self.set_result(name, 'В очереди')
             self.update_buttons()
             self.note.setText('Проверяем профили…' if self.direct else 'Проверяем через выбранный источник…')
-
-    def save(self):
-        row = self.list.currentRow()
-        if row < 0 or not self.payloads[row]:
-            return
-        payload = self.payloads[row]
-        if self.checking:
-            self.pending_save = (payload, row)
-            self.pause_checks()
-            self.note.setText('Завершаем проверку и добавляем выбранный профиль…')
-            self.update_buttons()
-            return
-        self.save_payload(payload, row)
-
-    def save_payload(self, payload, row):
-        opts = self.window.routes.client_options()
-
-        def run():
-            client = Throne(*opts)
-            groups = client.request('GET', 'groups')['groups']
-            group = next((g for g in groups if g['name'] == 'NetScan — цепочки'
-                          and not g['subscription'] and not g['archived']), None)
-            if group is None:
-                group = client.request('POST', 'groups', {'name': 'NetScan — цепочки'})['group']
-            return import_payload(client, group['id'], payload)
-
-        def saved(profile_id):
-            self.selection = (profile_id, json.loads(payload)[0]['remarks'])
-            self.payloads[row] = ''
-            self.finish('Добавлено в группу «NetScan — цепочки».')
-            if self.group_id is None:
-                self.accept()
-
-        if self.window.run_task(run, saved, self.finish):
-            self.busy = True
-            self.update_buttons()
-            self.cancel.setEnabled(False)
 
     def reject(self):
         self.closing = True
@@ -475,6 +450,4 @@ class ChainDialog(QDialog):
 def show_chain_dialog(window, group_id, parent, first_hop=None, direct=False):
     dialog = ChainDialog(window, group_id, parent, first_hop, direct)
     dialog.exec()
-    result = dialog.selection
     dialog.deleteLater()
-    return result
