@@ -848,6 +848,8 @@ class Window(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName("NetScan")
+    app.setDesktopFileName("netscan")
     apply_theme(app)
     window = Window(); window.show()
     if os.environ.get('NETSCAN_SMOKE_TEST') == '1':
