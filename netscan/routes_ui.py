@@ -54,12 +54,10 @@ class RoutesPage(QWidget):
         api.addRow(window.button('Проверить подключение', self.refresh), self.api_state)
         api_box = QWidget()
         api_box.setLayout(api)
-        api_box.hide()
-        advanced = window.button('Настроить соединение с Throne', lambda: api_box.setVisible(not api_box.isVisible()))
+        api_box.show()
         self.api_controls = QWidget()
         api_layout = QVBoxLayout(self.api_controls)
         api_layout.setContentsMargins(0, 0, 0, 0)
-        api_layout.addWidget(advanced)
         api_layout.addWidget(api_box)
         self.status = QLabel('Проверяем локальный Throne…')
         self.status.setWordWrap(True)
@@ -251,6 +249,9 @@ class RoutesPage(QWidget):
         (status, routes), profiles = value
         self.connected = True
         self.api_state.setText(f'Подключено к Throne {status.get("version", "")}')
+        page = getattr(self.window, 'throne_page', None)
+        if page:
+            page.connection_changed(True, self.api_state.text())
         self.set_outbounds(profiles)
         current = status.get('route') or {}
         self.enabled = any(route['active'] and route['name'] == ROUTE for route in routes)
@@ -263,6 +264,9 @@ class RoutesPage(QWidget):
         self.connected = False
         self.api_state.setText(message)
         self.status.setText(message)
+        page = getattr(self.window, 'throne_page', None)
+        if page:
+            page.connection_changed(False, message)
         self.window.state.setText(message)
         self.window.ru_switch.setChecked(self.applied_basic())
 

@@ -104,6 +104,11 @@ class Throne:
                 raise ThroneError('Throne найден. Включите Throne API в настройках интеграции и вставьте ключ.')
             self.environment['THRONE_KEY_FILE'] = str(file)
 
+    @property
+    def owned(self):
+        from netscan.throne_owned import OwnedObjects
+        return OwnedObjects(self)
+
     def run(self, *args, data=None):
         command = [self.cli, '--addr', self.address, '--json', '--timeout', '8s', *args]
         try:
@@ -122,6 +127,8 @@ class Throne:
             raise ThroneError('Throne вернул неожиданный ответ.') from None
         if not isinstance(response, dict):
             raise ThroneError('Throne вернул неожиданный ответ.')
+        if args and args[0] == 'import' and response.get('profile_ids'):
+            self.owned.remember_members(response['profile_ids'])
         return response
 
     def request(self, method, path, body=None):
@@ -131,7 +138,10 @@ class Throne:
             if os.name == 'nt' and len(subprocess.list2cmdline([self.cli, *args, '--body', encoded])) > 30_000:
                 raise ThroneError('Слишком много правил для одной команды Throne. Уменьшите список.')
             args.extend(['--body', encoded])
-        return self.run(*args)
+        reply = self.run(*args)
+        if method == 'POST' and path in ('groups', 'routes'):
+            self.owned.remember(path, reply['group' if path == 'groups' else 'route'])
+        return reply
 
     def snapshot(self):
         return self.request('GET', 'status'), self.request('GET', 'routes')['routes']
@@ -175,7 +185,10 @@ class Throne:
         body = {key: detail[key] for key in BASE_FIELDS if key in detail}
         body.update(name=ROUTE, rules=route_rules(detail, domains))
         if managed:
+            if not self.owned.matches('routes', managed):
+                raise ThroneError('Маршрут NetScan изменён или создан ранее. Переименуйте его в Throne, чтобы сохранить и создать новый.')
             route = self.request('PUT', f'routes/{managed["id"]}', body)['route']
+            self.owned.remember('routes', route)
         else:
             route = self.request('POST', 'routes', body)['route']
         remember(base_id)

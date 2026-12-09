@@ -61,6 +61,10 @@ def _create_group(client, name, url, *, managed=False):
             reply = json.loads(ChaCha20Poly1305(incoming).decrypt(nonce, _read(stream, size), length))
     if not 200 <= reply['status'] < 300:
         raise ThroneError('Throne отклонил подписку. Проверьте адрес и обновите список.')
+    group = reply['body'].get('group')
+    if group:
+        client.owned.remember('groups', group)
+        client.owned.remember_members(p['id'] for p in client.profiles() if p['group'] == group['id'])
     if managed:
         return reply['body']
     update = reply['body'].get('update')

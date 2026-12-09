@@ -1,0 +1,101 @@
+"""Receipts for objects created through this authenticated Throne instance."""
+import hashlib
+import hmac
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QSettings
+
+
+class OwnedObjects:
+    def __init__(self, client):
+        self.client = client
+        token = client.environment.get('THRONE_KEY') or Path(client.environment['THRONE_KEY_FILE']).read_text()
+        self.key = token.strip().encode()
+        instance = hmac.digest(self.key, client.address.encode(), 'sha256').hex()
+        self.settings = QSettings('NetScan', 'NetScan')
+        self.settings.beginGroup(f'throne/owned/{instance}')
+
+    def fingerprint(self, value):
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+        return hmac.digest(self.key, raw, hashlib.sha256).hex()
+
+    def details(self, kind, row):
+        if kind == 'routes':
+            full = self.client.request('GET', f'routes/{row["id"]}')
+            return {k: v for k, v in full.items() if k not in ('active', 'in_use')}
+        if kind == 'profiles':
+            full = self.client.request('GET', f'profiles/{row["id"]}/config')
+            return [row['group'], row['name'], row['type'], full.get('outbound'), full.get('link')]
+        return {k: v for k, v in row.items() if k not in ('profile_count', 'updated_at')}
+
+    def remember(self, kind, row):
+        digest = self.fingerprint(self.details(kind, row))
+        self.settings.setValue(f'{kind}/{row["id"]}', digest)
+        self.settings.sync()
+
+    def matches(self, kind, row):
+        expected = self.settings.value(f'{kind}/{row["id"]}')
+        return bool(expected and expected == self.fingerprint(self.details(kind, row)))
+
+    def remember_members(self, ids):
+        wanted = set(ids)
+        for profile in self.client.profiles():
+            if profile['id'] in wanted:
+                self.remember('profiles', profile)
+
+    def plan(self):
+        client = self.client
+        status, routes = client.snapshot()
+        profiles = client.profiles()
+        groups = client.request('GET', 'groups')['groups']
+        active = (status.get('profile') or {}).get('id')
+        protected = {active}
+        bound_routes = {group.get('route_id') for group in groups}
+        owned_routes = {row['id'] for row in routes
+                        if not (row.get('active') or row.get('in_use') or row['id'] in bound_routes)
+                        and self.matches('routes', row)}
+        for route in routes:
+            if route['id'] in owned_routes:
+                continue
+            detail = client.request('GET', f'routes/{route["id"]}')
+            protected.update(detail.get('endpoints', []))
+            protected.update(detail.get('inner_hop_endpoints', []))
+            for rule in detail.get('rules', []):
+                protected.add(rule.get('attributes', {}).get('outbound'))
+        for row in profiles:
+            if row['type'] == 'chain':
+                config = client.request('GET', f'profiles/{row["id"]}/config').get('outbound') or {}
+                protected.update(config.get('list', []))
+        plan = []
+        owned_profiles = {row['id'] for row in profiles if row['id'] not in protected and self.matches('profiles', row)}
+        for row in routes:
+            if row['id'] in owned_routes:
+                plan.append(('routes', row['id'], row['name']))
+        for row in groups:
+            members = {p['id'] for p in profiles if p['group'] == row['id']}
+            if len(groups) > 1 and self.matches('groups', row) and members <= owned_profiles:
+                plan.append(('groups', row['id'], row['name']))
+                owned_profiles -= members
+            elif row.get('subscription'):
+                # Never alter a subscription whose membership or identity changed.
+                owned_profiles -= members
+        plan.extend(('profiles', p['id'], p['name']) for p in profiles if p['id'] in owned_profiles)
+        return plan
+
+    def remove(self, approved):
+        removed = 0
+        for kind, identifier, label in approved:
+            if (kind, identifier, label) not in self.plan():
+                continue
+            if kind == 'profiles':
+                self.client.request('DELETE', 'profiles', {'profiles': [identifier]})
+            else:
+                children = [p['id'] for p in self.client.profiles() if p['group'] == identifier] if kind == 'groups' else []
+                self.client.request('DELETE', f'{kind}/{identifier}')
+                for child in children:
+                    self.settings.remove(f'profiles/{child}')
+            self.settings.remove(f'{kind}/{identifier}')
+            self.settings.sync()
+            removed += 1
+        return removed
