@@ -1,0 +1,238 @@
+"""Check subscription nodes through a selected HTTP CONNECT first hop."""
+import ipaddress
+import json
+import threading
+import time
+from uuid import uuid4
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
+
+from netscan.core import test_proxy
+from netscan.throne import Throne, ThroneError
+
+
+class Unsupported(ValueError):
+    pass
+
+
+def only_keys(obj, keys):
+    if not isinstance(obj, dict) or set(obj) - set(keys.split()):
+        raise Unsupported('Дополнительные параметры узла не поддерживаются')
+
+
+def build_payload(node, first_hop, label):
+    """Emit the Xray full-config array that Throne imports as a single profile."""
+    kind = node.get('type')
+    if kind not in ('vless', 'trojan'):
+        raise Unsupported('Поддерживаются VLESS и Trojan поверх TCP')
+    only_keys(node, 'type tag server server_port uuid flow packet_encoding password tls transport multiplex')
+    if node.get('transport') or node.get('multiplex', {}).get('enabled'):
+        raise Unsupported('Поддерживается TCP без мультиплексирования')
+    stream = {'network': 'tcp', 'sockopt': {'dialerProxy': 'academic'}}
+    tls = node.get('tls', {})
+    only_keys(tls, 'enabled server_name alpn reality utls')
+    if tls.get('enabled'):
+        reality = tls.get('reality', {})
+        only_keys(reality, 'enabled public_key short_id')
+        utls = tls.get('utls', {})
+        only_keys(utls, 'enabled fingerprint')
+        security = 'reality' if reality.get('enabled') else 'tls'
+        stream['security'] = security
+        settings = {'serverName': tls.get('server_name') or node['server']}
+        if tls.get('alpn'):
+            if security == 'reality':
+                raise Unsupported('ALPN в профиле REALITY не поддерживается')
+            settings['alpn'] = tls['alpn']
+        if utls.get('enabled') and utls.get('fingerprint'):
+            settings['fingerprint'] = utls['fingerprint']
+        if security == 'reality':
+            settings.update(publicKey=reality['public_key'], shortId=reality.get('short_id', ''))
+        stream[security + 'Settings'] = settings
+    peer = {'address': node['server'], 'port': node['server_port']}
+    if kind == 'vless':
+        peer.update(id=node['uuid'], encryption='none')
+        if node.get('flow'):
+            peer['flow'] = node['flow']
+    else:
+        peer['password'] = node['password']
+    vpn = {'protocol': kind, 'tag': 'vpn', 'settings': peer, 'streamSettings': stream}
+    academic = {'protocol': 'http', 'tag': 'academic', 'settings': {'servers': [first_hop]}}
+    return json.dumps([{'remarks': label, 'outbounds': [vpn, academic]}], ensure_ascii=False)
+
+
+def import_payload(client, group, payload):
+    reply = client.run('import', '--group', str(group), '-', data=payload)
+    ids = reply.get('profile_ids', [])
+    if reply.get('imported') != 1 or len(ids) != 1:
+        raise ThroneError('Throne не принял конфигурацию цепочки.')
+    return ids[0]
+
+
+def check_exit(client, profile_id, stop):
+    job = client.request('POST', 'tests', {'profiles': [profile_id], 'kind': 'ip'})
+    path = f'tests/{job["id"]}'
+    deadline = time.monotonic() + 60
+    while job['state'] == 'running':
+        if stop.is_set() or time.monotonic() > deadline:
+            client.request('DELETE', path)
+            raise ThroneError('Проверка остановлена или превышено время ожидания.')
+        stop.wait(.35)
+        job = client.request('GET', path)
+    for result in job.get('results', []):
+        if job['state'] == 'done' and result['id'] == profile_id:
+            try:
+                return str(ipaddress.ip_address(result.get('ip_out', '')))
+            except ValueError:
+                pass
+    return ''
+
+
+def verify_group(client, group_id, address, options, include_credentials, stop, progress):
+    host, port = address.rsplit(':', 1)
+    options.port = int(port)
+    result = test_proxy(host, host + '/32', options)
+    if not result or not result.working:
+        raise ThroneError('Академический прокси не подтвердил доступ по HTTPS.')
+    hop = {'address': host, 'port': int(port)}
+    if result.auth == 'Принята':
+        if not include_credentials:
+            raise ThroneError('Для авторизации включите передачу логина и пароля в настройках экспорта.')
+        hop['users'] = [{'user': options.username, 'pass': options.password}]
+    nodes = [p for p in client.profiles() if p['group'] == group_id]
+    if not nodes:
+        raise ThroneError('В подписке нет узлов.')
+    if stop.is_set():
+        return
+    temporary = client.request('POST', 'groups', {'name': f'NetScan — проверка {uuid4().hex[:8]}'})['group']['id']
+    try:
+        for index, node in enumerate(nodes, 1):
+            if stop.is_set():
+                break
+            name = node['name']
+            prefix = f'{index}/{len(nodes)} · {name}'
+            if node['type'] not in ('vless', 'trojan'):
+                progress(prefix, 'Протокол не поддерживается', '')
+                continue
+            config = client.request('GET', f'profiles/{node["id"]}/config')['outbound']
+            try:
+                payload = build_payload(config, hop, f'{name} через {address}')
+            except (KeyError, Unsupported):
+                progress(prefix, 'Параметры узла не поддерживаются', '')
+                continue
+            profile_id = import_payload(client, temporary, payload)
+            exit_ip = check_exit(client, profile_id, stop)
+            progress(prefix, exit_ip or 'Нет ответа', payload if exit_ip else '')
+    finally:
+        active = client.request('GET', 'status').get('profile') or {}
+        if active.get('group') == temporary:
+            raise ThroneError('Временная группа стала активной в Throne. После отключения удалите её вручную.')
+        client.request('DELETE', f'groups/{temporary}')
+
+
+class ChainDialog(QDialog):
+    row_ready = Signal(str, str, str)
+
+    def __init__(self, window, group_id, parent):
+        super().__init__(parent)
+        self.window, self.group_id = window, group_id
+        self.setWindowTitle('Проверить VPN через академический прокси')
+        self.resize(540, 360)
+        layout = QVBoxLayout(self)
+        self.hop = QComboBox()
+        for address in dict.fromkeys(['10.0.0.1:3128', *(r.address for r in window.results if r.working)]):
+            self.hop.addItem(address)
+        layout.addWidget(self.hop)
+        self.list = QListWidget()
+        layout.addWidget(self.list)
+        self.note = QLabel('Рабочая цепочка должна вернуть внешний IP через выбранный прокси.')
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        buttons = QHBoxLayout()
+        self.start = QPushButton('Проверить по очереди')
+        self.add = QPushButton('Добавить выбранную цепочку')
+        self.add.setEnabled(False)
+        self.cancel = QPushButton('Остановить')
+        self.cancel.setEnabled(False)
+        for button in (self.start, self.add, self.cancel):
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+        self.payloads = []
+        self.stop = threading.Event()
+        self.busy = False
+        self.start.clicked.connect(self.check)
+        self.cancel.clicked.connect(self.stop.set)
+        self.add.clicked.connect(self.save)
+        self.row_ready.connect(self.show_row)
+        self.list.currentRowChanged.connect(self.update_buttons)
+
+    def update_buttons(self, *_):
+        row = self.list.currentRow()
+        self.add.setEnabled(not self.busy and row >= 0 and bool(self.payloads[row]))
+        self.start.setEnabled(not self.busy)
+        self.cancel.setEnabled(self.busy)
+        self.hop.setEnabled(not self.busy)
+
+    def show_row(self, name, status, payload):
+        self.payloads.append(payload)
+        self.list.addItem(f'{name}  ·  {status}')
+
+    def finish(self, message):
+        self.busy = False
+        self.update_buttons()
+        self.note.setText(message)
+
+    def check(self):
+        opts = self.window.routes.client_options()
+        probe = self.window.options()
+        credentials = self.window.include_credentials.isChecked()
+        address = self.hop.currentText()
+        self.stop.clear()
+
+        def run():
+            verify_group(Throne(*opts), self.group_id, address, probe, credentials, self.stop, self.row_ready.emit)
+
+        if self.window.run_task(run, lambda _: self.finish('Проверка завершена.'), self.finish):
+            self.busy = True
+            self.list.clear()
+            self.payloads.clear()
+            self.update_buttons()
+            self.note.setText('Проверяем доступ через выбранный прокси…')
+
+    def save(self):
+        row = self.list.currentRow()
+        if row < 0 or not self.payloads[row]:
+            return
+        payload = self.payloads[row]
+        opts = self.window.routes.client_options()
+
+        def run():
+            client = Throne(*opts)
+            groups = client.request('GET', 'groups')['groups']
+            group = next((g for g in groups if g['name'] == 'NetScan — цепочки'
+                          and not g['subscription'] and not g['archived']), None)
+            if group is None:
+                group = client.request('POST', 'groups', {'name': 'NetScan — цепочки'})['group']
+            import_payload(client, group['id'], payload)
+
+        def saved(_):
+            self.payloads[row] = ''
+            self.finish('Добавлено в группу «NetScan — цепочки».')
+
+        if self.window.run_task(run, saved, self.finish):
+            self.busy = True
+            self.update_buttons()
+            self.cancel.setEnabled(False)
+
+    def reject(self):
+        if self.busy:
+            self.stop.set()
+            self.note.setText('Завершаем текущую операцию…')
+        else:
+            super().reject()
+
+
+def show_chain_dialog(window, group_id, parent):
+    dialog = ChainDialog(window, group_id, parent)
+    dialog.exec()
+    dialog.deleteLater()
