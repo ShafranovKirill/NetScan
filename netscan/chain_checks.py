@@ -1,4 +1,5 @@
 """Check subscription nodes through a selected HTTP CONNECT first hop."""
+import copy
 import ipaddress
 import json
 import threading
@@ -23,6 +24,20 @@ def only_keys(obj, keys):
 
 def build_payload(node, first_hop, label):
     """Emit the Xray full-config array that Throne imports as a single profile."""
+    if node.get('protocol') == 'vless':
+        only_keys(node, 'tag protocol settings streamSettings mux')
+        vpn = copy.deepcopy(node)
+        stream = vpn.setdefault('streamSettings', {})
+        transport = stream.get('network', 'tcp')
+        if transport not in ('raw', 'tcp', 'ws', 'grpc', 'httpupgrade', 'xhttp'):
+            raise Unsupported('Транспорт требует другой схемы подключения')
+        xhttp = stream.get('xhttpSettings', {})
+        if (xhttp.get('downloadSettings') or xhttp.get('extra', {}).get('downloadSettings')
+                or stream.get('finalmask') or 'h3' in stream.get('tlsSettings', {}).get('alpn', [])):
+            raise Unsupported('Дополнительный транспорт требует отдельной проверки пути')
+        stream.setdefault('sockopt', {})['dialerProxy'] = 'academic'
+        vpn['tag'] = 'vpn'
+        return chain_document(vpn, first_hop, label)
     kind = node.get('type')
     if kind not in ('vless', 'trojan'):
         raise Unsupported('Поддерживаются VLESS и Trojan поверх TCP')
@@ -57,6 +72,10 @@ def build_payload(node, first_hop, label):
     else:
         peer['password'] = node['password']
     vpn = {'protocol': kind, 'tag': 'vpn', 'settings': peer, 'streamSettings': stream}
+    return chain_document(vpn, first_hop, label)
+
+
+def chain_document(vpn, first_hop, label):
     academic = {'protocol': 'http', 'tag': 'academic', 'settings': {'servers': [first_hop]}}
     return json.dumps([{'remarks': label, 'outbounds': [vpn, academic]}], ensure_ascii=False)
 
@@ -111,8 +130,9 @@ def verify_group(client, group_id, address, options, include_credentials, stop, 
                 break
             name = node['name']
             prefix = f'{index}/{len(nodes)} · {name}'
-            if node['type'] not in ('vless', 'trojan'):
-                progress(prefix, 'Протокол не поддерживается', '')
+            if node['type'] not in ('vless', 'trojan', 'xrayvless'):
+                udp_node = node['type'] in ('hysteria', 'hysteria2', 'tuic', 'wireguard')
+                progress(prefix, 'Нужен UDP, HTTP CONNECT поддерживает TCP' if udp_node else 'Протокол не поддерживается', '')
                 continue
             config = client.request('GET', f'profiles/{node["id"]}/config')['outbound']
             try:
