@@ -241,6 +241,7 @@ class SubscriptionsPage(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.table.itemDoubleClicked.connect(lambda *_: self.show_nodes())
         self.table.itemSelectionChanged.connect(self.selection_changed)
         self.selection_changed()
 
@@ -248,9 +249,10 @@ class SubscriptionsPage(QWidget):
         selected = self.table.currentRow() >= 0 and bool(self.table.selectedItems())
         self.chain_button.setEnabled(selected)
         self.nodes_button.setEnabled(selected)
-        self.update_button.setEnabled(selected)
-        self.delete_button.setEnabled(selected)
-        self.native_action.setEnabled(selected)
+        subscription = selected and bool(self.table.item(self.table.currentRow(), 0).data(Qt.ItemDataRole.UserRole + 1))
+        self.update_button.setEnabled(subscription)
+        self.delete_button.setEnabled(subscription)
+        self.native_action.setEnabled(subscription)
 
     def perform(self, operation=None):
         options = self.window.routes.client_options()
@@ -259,7 +261,7 @@ class SubscriptionsPage(QWidget):
             client = Throne(*options)
             message = operation(client) if operation else ''
             rows = client.request('GET', 'groups')['groups']
-            return message, [group for group in rows if group.get('subscription')]
+            return message, [group for group in rows if not group.get('archived')]
 
         if self.window.run_task(run, self.display, self.status.setText):
             self.status.setText('Связь с Throne…')
@@ -277,7 +279,8 @@ class SubscriptionsPage(QWidget):
             title = group['name']
             if '://' in title:
                 title = 'Подписка ' + str(group['id'])
-            item = QTableWidgetItem(title)
+            item = QTableWidgetItem(title if group.get("subscription") else f"Локальные профили · {title}")
+            item.setData(Qt.ItemDataRole.UserRole + 1, bool(group.get("subscription")))
             item.setData(Qt.ItemDataRole.UserRole, group['id'])
             self.table.setItem(row, 0, item)
             self.table.setItem(row, 1, QTableWidgetItem(str(group['profile_count'])))
@@ -335,38 +338,8 @@ class SubscriptionsPage(QWidget):
         item = self.table.item(self.table.currentRow(), 0)
         if not item:
             return
-        group_id = item.data(Qt.ItemDataRole.UserRole)
-        options = self.window.routes.client_options()
-        dialog = QDialog(self)
-        dialog.setWindowTitle(item.text())
-        dialog.resize(640, 380)
-        layout = QVBoxLayout(dialog)
-        nodes = QTableWidget(0, 2)
-        nodes.setHorizontalHeaderLabels(['Узел', 'Задержка'])
-        nodes.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        nodes.setColumnWidth(0, 370)
-        layout.addWidget(nodes)
-        note = QLabel()
-        layout.addWidget(note)
-
-        def display(rows):
-            nodes.setRowCount(len(rows))
-            for row, profile in enumerate(rows):
-                nodes.setItem(row, 0, QTableWidgetItem(profile['name']))
-                latency = profile.get('latency_ms', 0)
-                value = f'{latency} мс' if latency > 0 else ('—' if latency == 0 else 'Нет ответа')
-                nodes.setItem(row, 1, QTableWidgetItem(value))
-
-        def fetch():
-            def run():
-                client = Throne(*options)
-                return [p for p in client.profiles() if p['group'] == group_id]
-
-            self.window.run_task(run, display, note.setText)
-
-        layout.addWidget(self.window.button('Обновить список узлов', fetch))
-        fetch()
-        dialog.exec()
+        if not self.window.task_running():
+            show_chain_dialog(self.window, item.data(Qt.ItemDataRole.UserRole), self, direct=True)
 
     def update_selected(self):
         item = self.table.item(self.table.currentRow(), 0)

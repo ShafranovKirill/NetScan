@@ -30,3 +30,18 @@ def test_matching_profile_exit_ip_is_required():
             return {'state': 'done', 'id': 44, 'results': [{'id': 1, 'ip_out': '192.0.2.3'}]}
     assert check_exit(Client(), 1, None) == '192.0.2.3'
     assert check_exit(Client(), 2, None) == ''
+
+
+def test_local_and_subscribed_profiles_are_listed_but_archived_groups_are_not():
+    from netscan.chain_checks import subscription_nodes
+
+    class Client:
+        def request(self, *args):
+            return {'groups': [{'id': 1, 'name': 'Default'}, {'id': 2, 'name': 'Feed', 'subscription': True},
+                               {'id': 3, 'name': 'Old', 'archived': True}]}
+
+        def profiles(self):
+            return [{'id': i + 10, 'group': i} for i in [1, 2, 3]]
+
+    assert [p['id'] for p, _ in subscription_nodes(Client(), None)] == [11, 12]
+    assert subscription_nodes(Client(), 1)[0][1] == 'Локальные профили · Default'
