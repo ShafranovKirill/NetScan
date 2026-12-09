@@ -11,8 +11,9 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
 
 from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox as QSpinBox
 from netscan.appearance import ChoiceBox as QComboBox
+from netscan import mobile_lists
 from netscan.preferences import load_throne_key, save_throne_key
-from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, load_mobile_domains, normalize_domain
+from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, normalize_domain
 
 
 class RoutesPage(QWidget):
@@ -80,14 +81,26 @@ class RoutesPage(QWidget):
         self.mobile.setChecked(self.settings.value('throne/mobile', False, type=bool))
         presets.addWidget(self.basic)
         presets.addWidget(window.button('Выбрать сервисы', self.choose_services))
-        presets.addWidget(self.mobile)
+
         presets.addStretch()
         layout.addLayout(presets)
+        self.service_summary = QLabel()
+        self.service_summary.setWordWrap(True)
+        layout.addWidget(self.service_summary)
+        self.show_services()
+        mobile_row = QHBoxLayout()
+        mobile_row.addWidget(self.mobile)
+        self.list_info = QLabel()
+        mobile_row.addWidget(self.list_info, 1)
+        mobile_row.addWidget(window.button('Обновить список', self.update_mobile))
+        layout.addLayout(mobile_row)
+        self.show_mobile(mobile_lists.snapshot())
+
 
         extra = QWidget()
         extra_layout = QVBoxLayout(extra)
         extra_layout.setContentsMargins(0, 0, 0, 0)
-        extra_toggle = window.button('Дополнительные правила', lambda: extra.setVisible(not extra.isVisible()))
+        extra_toggle = window.button('Добавить домен или изменить правила', lambda: extra.setVisible(not extra.isVisible()))
         layout.addWidget(extra_toggle)
         layout.addWidget(extra)
         extra.setVisible(bool(self.overrides or self.settings.value('throne/direct', '')))
@@ -197,8 +210,24 @@ class RoutesPage(QWidget):
         layout.addWidget(buttons)
         if dialog.exec():
             self.selected_services = [service for service, item in choices.items() if item.isChecked()]
+            self.show_services()
             self.basic.setChecked(bool(self.selected_services))
             self.save()
+
+    def show_services(self):
+        self.service_summary.setText(', '.join(self.selected_services) or 'Сервисы не выбраны')
+
+    def show_mobile(self, data):
+        domains, ips, ranges = data['counts']
+        self.list_info.setText(f"{data['date']} · доменов {domains} · IP {ips} · подсетей {ranges}")
+
+    def update_mobile(self):
+        def done(data):
+            self.show_mobile(data)
+            self.status.setText('Список обновлён. Для включения новых правил нажмите «Применить и включить».')
+        if self.window.run_task(mobile_lists.update, done,
+                                lambda _: self.status.setText('Обновление не удалось. Доступна последняя сохранённая копия.')):
+            self.status.setText('Загружаем белый список…')
 
     def set_outbounds(self, profiles):
         selected = self.outbound.currentData()
@@ -236,6 +265,7 @@ class RoutesPage(QWidget):
 
     def select_default_services(self):
         self.selected_services = list(SERVICE_DOMAINS)
+        self.show_services()
 
     def applied_basic(self):
         return self.enabled and self.settings.value('throne/applied_basic', True, type=bool)
@@ -244,10 +274,13 @@ class RoutesPage(QWidget):
         domains = [domain for service in self.selected_services
                    for domain in SERVICE_DOMAINS.get(service, ())] if self.basic.isChecked() else []
         if self.mobile.isChecked():
-            domains.extend(load_mobile_domains())
+            mobile = mobile_lists.snapshot()
+            domains.extend(mobile['domains'])
         domains.extend(normalize_domain(line) for line in self.direct.toPlainText().splitlines() if line.strip())
         policy = {domain: -2 for domain in domains
                   if not any(domain == override or domain.endswith('.' + override) for override in self.overrides)}
+        if self.mobile.isChecked():
+            policy.update(dict.fromkeys(mobile['networks'], -2))
         policy.update({domain: target['id'] for domain, target in self.overrides.items()})
         return policy
 

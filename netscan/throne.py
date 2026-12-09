@@ -75,7 +75,10 @@ def route_rules(base, domains):
         target = before if not after and action in {'sniff', 'hijack-dns', 'resolve'} else after
         target.append(rule)
     managed = []
+    networks = [key for key in domains if '/' in key]
     for domain, outbound in sorted(domains.items(), key=lambda item: -item[0].count('.')):
+        if '/' in domain:
+            continue
         if managed and managed[-1]['attributes']['outbound'] == outbound:
             managed[-1]['attributes']['domain_suffix'].append(domain)
             continue
@@ -83,6 +86,9 @@ def route_rules(base, domains):
             'type': 'custom', 'name': f'NetScan: {len(managed) + 1}', 'disabled': False,
             'attributes': {'action': 'route', 'domain_suffix': [domain], 'outbound': outbound},
         })
+    if networks:
+        managed.append({'type': 'custom', 'name': 'NetScan: IP', 'disabled': False,
+                        'attributes': {'action': 'route', 'ip_cidr': networks, 'outbound': -2}})
     return before + managed + after
 
 
@@ -135,10 +141,13 @@ class Throne:
         args = ['call', method, '/v1/' + path]
         if body is not None:
             encoded = json.dumps(body, ensure_ascii=True, separators=(',', ':'))
-            if os.name == 'nt' and len(subprocess.list2cmdline([self.cli, *args, '--body', encoded])) > 30_000:
-                raise ThroneError('Слишком много правил для одной команды Throne. Уменьшите список.')
-            args.extend(['--body', encoded])
-        reply = self.run(*args)
+            if len(encoded) > 24_000:
+                from netscan.throne_transport import request_body
+                reply = request_body(self, method, path, body)
+            else:
+                reply = self.run(*args, '--body', encoded)
+        else:
+            reply = self.run(*args)
         if method == 'POST' and path in ('groups', 'routes'):
             self.owned.remember(path, reply['group' if path == 'groups' else 'route'])
         return reply

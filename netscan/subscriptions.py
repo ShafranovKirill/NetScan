@@ -1,5 +1,4 @@
 """Manage subscription-backed groups on the local Throne instance."""
-import base64
 from contextlib import contextmanager
 from datetime import datetime
 import hmac
@@ -8,13 +7,12 @@ import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import threading
 import time
 from urllib.parse import urlsplit
 
 import httpx
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from netscan.throne_transport import request_body
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout,
                                QHBoxLayout, QLabel, QMenu, QMessageBox, QTableWidget, QToolButton,
@@ -26,49 +24,16 @@ from netscan.throne import Throne, ThroneError
 from netscan.preferences import SERVICE, _vault
 
 
-def _read(stream, size):
-    data = stream.read(size)
-    if len(data) != size:
-        raise ThroneError('Throne закрыл соединение. Обновите список подписок.')
-    return data
-
-
 def _create_group(client, name, url, *, managed=False):
-    # thronectl call takes JSON on argv. Send the private URL over Throne API v1
-    # directly: https://github.com/throneproj/Throne-api/blob/main/spec/protocol.md
-    token = client.environment.get('THRONE_KEY')
-    if not token:
-        token = Path(client.environment['THRONE_KEY_FILE']).read_text().strip()
-    key = base64.urlsafe_b64decode(token.strip() + '==')
-    if len(key) != 32:
-        raise ThroneError('Проверьте ключ API в настройках подключения к Throne.')
-    host, port = client.address.rsplit(':', 1)
     body = {'name': name, 'url': url, 'auto_update': not managed, 'update': True, 'wait': True, 'timeout': 12}
-    request = json.dumps({'method': 'POST', 'path': '/v1/groups', 'body': body}).encode()
-    client_hello = os.urandom(16)
-    with socket.create_connection((host.strip('[]'), int(port)), timeout=17) as sock:
-        with sock.makefile('rb') as stream:
-            sock.sendall(b'\x01' + client_hello)
-            transcript = _read(stream, 16) + client_hello
-            outgoing = hmac.digest(key, b'throne-api/1 c2s' + transcript, 'sha256')
-            incoming = hmac.digest(key, b'throne-api/1 s2c' + transcript, 'sha256')
-            length = (len(request) + 16).to_bytes(4, 'big')
-            nonce = bytes(12)  # First and only request on this fresh connection
-            sock.sendall(length + ChaCha20Poly1305(outgoing).encrypt(nonce, request, length))
-            length = _read(stream, 4)
-            size = int.from_bytes(length, 'big')
-            if not 16 <= size <= 64 * 1024 * 1024:
-                raise ThroneError('Некорректный ответ Throne.')
-            reply = json.loads(ChaCha20Poly1305(incoming).decrypt(nonce, _read(stream, size), length))
-    if not 200 <= reply['status'] < 300:
-        raise ThroneError('Throne отклонил подписку. Проверьте адрес и обновите список.')
-    group = reply['body'].get('group')
+    reply = request_body(client, 'POST', 'groups', body)
+    group = reply.get('group')
     if group:
         client.owned.remember('groups', group)
         client.owned.remember_members(p['id'] for p in client.profiles() if p['group'] == group['id'])
     if managed:
-        return reply['body']
-    update = reply['body'].get('update')
+        return reply
+    update = reply.get('update')
     if isinstance(update, dict) and update.get('ok') is False:
         return 'Группа создана. Загрузка узлов не удалась.'
     if update is None:

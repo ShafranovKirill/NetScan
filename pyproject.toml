@@ -20,7 +20,7 @@ netscan = "netscan.__main__:main"
 include = ["netscan*"]
 
 [tool.setuptools.package-data]
-netscan = ["data/*.txt", "data/*.png"]
+netscan = ["data/*.txt", "data/*.png", "data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "packaging/test_validate_release.py"]
