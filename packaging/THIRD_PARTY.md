@@ -9,6 +9,7 @@ The build copies installed distribution license files into THIRD_PARTY_LICENSES.
   and https://www.qt.io/licensing/open-source-lgpl-obligations
 - HTTPX: BSD-3-Clause — https://github.com/encode/httpx
 - HTTP Core: BSD-3-Clause — https://github.com/encode/httpcore
+- socksio: MIT — https://github.com/sethmlarson/socksio
 - AnyIO: MIT — https://github.com/agronholm/anyio
 - Certifi: MPL-2.0 — https://github.com/certifi/python-certifi
 - h11: MIT — https://github.com/python-hyper/h11

@@ -70,6 +70,37 @@ def test_sidebar_and_default_scan(window, monkeypatch):
     assert window.worker is None
 
 
+def test_socks5_mode_checks_one_address_without_recording_it(window, monkeypatch):
+    calls = []
+
+    def check(address, port, **kwargs):
+        calls.append((address, port, kwargs))
+        return Result(f'{address}:{port}', f'{address}/32', 'Тест пройден', google='OK', example='OK')
+
+    def run_task(work, done, failed):
+        done(work())
+        return True
+
+    monkeypatch.setattr(ui, 'check_socks5_proxy', check)
+    monkeypatch.setattr(window, 'run_task', run_task)
+    monkeypatch.setattr(window, 'launch', lambda *args: pytest.fail('Unexpected HTTP scan'))
+    window.nav.setCurrentRow(ui.SCAN)
+    window.scan_mode.setCurrentIndex(1)
+    assert window.scan_tabs.isHidden()
+    assert window.start.isHidden()
+    window.socks5_address.setText('192.0.2.0/24')
+    window.socks5_start.click()
+    assert not calls
+    window.socks5_address.setText('192.0.2.10')
+    window.socks5_start.click()
+    assert calls == [('192.0.2.10', 1080, {'username': '', 'password': '', 'connect_timeout': .8})]
+    assert 'Тест пройден' in window.socks5_status.text()
+    assert window.table.rowCount() == 0
+    window.scan_mode.setCurrentIndex(0)
+    assert not window.scan_tabs.isHidden()
+    assert not window.start.isHidden()
+
+
 def test_credentials_only_saved_on_explicit_choice(window, monkeypatch):
     saved = []
     monkeypatch.setattr(ui, 'save_credentials', lambda user, password: saved.append((user, password)))

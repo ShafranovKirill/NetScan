@@ -8,6 +8,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Callable
 import httpx
+from socksio.exceptions import ProtocolError as SocksProtocolError
 
 MAX_HOSTS = 65536
 
@@ -57,11 +58,13 @@ class Options:
     password: str = field(default='', repr=False)
 
 
-def failure(exc: Exception) -> str:
+def failure(exc: Exception, *, socks5: bool = False) -> str:
     # Never expose exception text: proxy URLs/headers may contain credentials.
     if isinstance(exc, httpx.TimeoutException):
         return 'Таймаут'
     if isinstance(exc, httpx.ProxyError):
+        if socks5:
+            return 'Ошибка SOCKS5 (авторизация или соединение)'
         return 'Ошибка CONNECT / авторизации'
     if isinstance(exc, httpx.ConnectError):
         return 'Ошибка соединения / TLS'
@@ -115,31 +118,61 @@ def test_proxy(ip: str, subnet: str, options: Options,
                         result.status = 'Авторизация не принята (407)'
                         return result
                 result.auth = 'Принята'
-            for name, url in [('google', 'https://www.google.com/generate_204'),
-                              ('example', 'https://example.com/')]:
-                if stop.is_set():
-                    result.status = 'Проверка остановлена'
-                    return result
-                try:
-                    with client.stream('GET', url) as response:
-                        if name == 'google':
-                            valid = response.status_code == 204
-                        else:
-                            body = bytearray()
-                            deadline = time.monotonic() + options.request_timeout
-                            for chunk in response.iter_bytes():
-                                body.extend(chunk[:32768 - len(body)])
-                                if stop.is_set() or time.monotonic() >= deadline or len(body) >= 32768:
-                                    break
-                            valid = response.status_code == 200 and b'Example Domain' in body
-                        setattr(result, name, 'OK' if valid else f'Ответ {response.status_code}')
-                except httpx.HTTPError as exc:
-                    setattr(result, name, failure(exc))
-        result.status = 'Интернет проверен' if result.working else 'Проверка не пройдена полностью'
+            verify_https(client, result, options.request_timeout, stop)
     except (httpx.HTTPError, OSError) as exc:
         result.status = failure(exc)
     finally:
         result.elapsed_ms = round((time.monotonic() - start) * 1000)
+    return result
+
+
+def verify_https(client: httpx.Client, result: Result, timeout: float,
+                 stop: threading.Event, *, socks5: bool = False) -> None:
+    for name, url in [('google', 'https://www.google.com/generate_204'),
+                      ('example', 'https://example.com/')]:
+        if stop.is_set():
+            result.status = 'Проверка остановлена'
+            return
+        try:
+            with client.stream('GET', url) as response:
+                if name == 'google':
+                    valid = response.status_code == 204
+                else:
+                    body = bytearray()
+                    deadline = time.monotonic() + timeout
+                    for chunk in response.iter_bytes():
+                        body.extend(chunk[:32768 - len(body)])
+                        if stop.is_set() or time.monotonic() >= deadline or len(body) >= 32768:
+                            break
+                    valid = response.status_code == 200 and b'Example Domain' in body
+                setattr(result, name, 'OK' if valid else f'Ответ {response.status_code}')
+        except httpx.HTTPError as exc:
+            setattr(result, name, failure(exc, socks5=socks5))
+        except SocksProtocolError:
+            setattr(result, name, 'Некорректный ответ SOCKS5')
+    result.status = 'Интернет проверен' if result.working else 'Проверка не пройдена полностью'
+
+
+def check_socks5_proxy(ip: str, port: int = 1080, *, username: str = '',
+                       password: str = '', connect_timeout: float = 0.8,
+                       request_timeout: float = 5.0) -> Result:
+    ip = str(ipaddress.IPv4Address(ip))
+    # This check accepts one explicit endpoint and never uses the subnet scanner.
+    address = f'{ip}:{port}'
+    result = Result(address, f'{ip}/32', 'TCP-порт недоступен')
+    start = time.monotonic()
+    try:
+        with socket.create_connection((ip, port), timeout=connect_timeout):
+            pass
+    except OSError:
+        return result
+    auth = (username, password) if username else None
+    proxy = httpx.Proxy(f'socks5://{address}', auth=auth)
+    with httpx.Client(proxy=proxy, trust_env=False, timeout=request_timeout,
+                      follow_redirects=False) as client:
+        verify_https(client, result, request_timeout, threading.Event(), socks5=True)
+    result.status = f'TCP-порт открыт · {result.status}'
+    result.elapsed_ms = round((time.monotonic() - start) * 1000)
     return result
 
 

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
@@ -54,6 +55,45 @@ def test_verified_targets_required(monkeypatch):
         return httpx.Response(204) if request.url.host == 'www.google.com' else httpx.Response(200, text='Example Domain')
     mock_clients(monkeypatch, handler)
     assert core.test_proxy('127.0.0.1', '127.0.0.1/32', core.Options()).working
+
+
+@pytest.mark.parametrize('auth', [None, ('test-user', 'test-password')])
+def test_socks5_uses_explicit_proxy_for_both_https_targets(monkeypatch, auth):
+    real_client = httpx.Client
+    requested = []
+
+    def reply(request):
+        requested.append(str(request.url))
+        if request.url.host == 'www.google.com':
+            return httpx.Response(204)
+        return httpx.Response(200, text='Example Domain')
+
+    def client(**kwargs):
+        assert kwargs['proxy'].url == httpx.URL('socks5://127.0.0.1:1080')
+        assert kwargs['proxy'].auth == auth
+        assert kwargs['trust_env'] is False
+        assert kwargs.get('verify', True) is True
+        return real_client(transport=httpx.MockTransport(reply))
+
+    def connect(address, *, timeout):
+        assert address == ('127.0.0.1', 1080)
+        return nullcontext()
+
+    monkeypatch.setattr(core.socket, 'create_connection', connect)
+    monkeypatch.setattr(core.httpx, 'Client', client)
+    username, password = auth or ('', '')
+    result = core.check_socks5_proxy('127.0.0.1', username=username, password=password)
+    assert result.working
+    assert requested == ['https://www.google.com/generate_204', 'https://example.com/']
+
+
+def test_socks5_rejects_subnet_before_connecting(monkeypatch):
+    def connect(*args, **kwargs):
+        pytest.fail('Unexpected connection')
+
+    monkeypatch.setattr(core.socket, 'create_connection', connect)
+    with pytest.raises(ValueError):
+        core.check_socks5_proxy('192.0.2.0/24')
 
 
 def test_auth_only_after_challenge(monkeypatch):

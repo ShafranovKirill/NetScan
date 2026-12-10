@@ -15,7 +15,7 @@ from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinB
                             LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
 from netscan.appearance import apply_theme
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS,
-                          proxy_download_speed)
+                          check_socks5_proxy, proxy_download_speed)
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.routes_ui import RoutesPage
 from netscan.throne_page import ThronePage
@@ -155,6 +155,10 @@ class Window(QMainWindow):
         scan_frame = QVBoxLayout(scan_shell)
         scan_header = QHBoxLayout()
         scan_header.addWidget(self.heading('Сканирование'), 1)
+        self.scan_mode = QComboBox()
+        self.scan_mode.setAccessibleName('Режим сканирования')
+        self.scan_mode.addItems(['Классика (HTTP)', 'SOCKS5'])
+        scan_header.addWidget(self.scan_mode)
         self.scan_connect = self.button('Подключить Throne', lambda: self.throne_page.open_connection())
         self.scan_connect.hide()
         scan_header.addWidget(self.scan_connect)
@@ -162,6 +166,9 @@ class Window(QMainWindow):
         self.scan_tabs = QTabWidget()
         self.scan_tabs.setDocumentMode(True)
         scan_frame.addWidget(self.scan_tabs, 1)
+        self.socks5_panel = self.build_socks5_panel()
+        self.socks5_panel.hide()
+        scan_frame.addWidget(self.socks5_panel, 1)
         self.pages.addWidget(scan_shell)
         self.scan_all = QCheckBox('Включить остальные подсети из очереди')
         self.scan_all.setChecked(self.settings.value('scan_all', False, type=bool))
@@ -312,6 +319,7 @@ class Window(QMainWindow):
         self.stop = self.button('Остановить', self.stop_scan); self.stop.setEnabled(False)
         controls.addWidget(self.start); controls.addWidget(self.pause); controls.addWidget(self.stop); controls.addStretch()
         content_layout.addLayout(controls)
+        self.scan_mode.currentIndexChanged.connect(self.change_scan_mode)
         self.nav.currentRowChanged.connect(self.change_page)
         self.connection_panel = ConnectionPanel(self)
         self.connection_panel.mode.setFixedWidth(158)
@@ -338,11 +346,7 @@ class Window(QMainWindow):
 
     def change_page(self, index):
         self.pages.setCurrentIndex(index)
-        self.start.setVisible(index == SCAN)
-        scanning = bool(self.worker and self.worker.isRunning())
-        self.pause.setVisible(scanning or index == SCAN)
-        self.stop.setVisible(scanning or index == SCAN)
-        self.progress.setVisible(scanning or index == SCAN)
+        self.refresh_scan_controls()
         self.pending_page = None
         if self.task_running() and index in (HOME, ROUTES, SUBSCRIPTIONS):
             self.pending_page = index
@@ -353,6 +357,88 @@ class Window(QMainWindow):
             self.subscriptions.refresh()
         elif index == HOME and self.isVisible():
             self.connection_panel.refresh()
+
+    def refresh_scan_controls(self):
+        classic_page = self.nav.currentRow() == SCAN and self.scan_mode.currentIndex() == 0
+        scanning = bool(self.worker and self.worker.isRunning())
+        self.start.setVisible(classic_page)
+        self.pause.setVisible(scanning or classic_page)
+        self.stop.setVisible(scanning or classic_page)
+        self.progress.setVisible(scanning or classic_page)
+
+    def change_scan_mode(self, index):
+        self.scan_tabs.setVisible(index == 0)
+        self.socks5_panel.setVisible(index == 1)
+        self.refresh_scan_controls()
+
+    def build_socks5_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        form = QFormLayout()
+        self.socks5_address = QLineEdit()
+        self.socks5_address.setPlaceholderText('192.0.2.10')
+        self.socks5_address.returnPressed.connect(self.start_socks5_check)
+        self.socks5_port = QSpinBox()
+        self.socks5_port.setRange(1, 65535)
+        self.socks5_port.setValue(1080)
+        self.socks5_username = QLineEdit()
+        self.socks5_username.setPlaceholderText('Если требуется')
+        self.socks5_password = QLineEdit()
+        self.socks5_password.setEchoMode(QLineEdit.EchoMode.Password)
+        for label, field in [('IPv4-адрес прокси', self.socks5_address), ('Порт', self.socks5_port),
+                             ('Логин', self.socks5_username), ('Пароль', self.socks5_password)]:
+            field.setMaximumWidth(310)
+            form.addRow(label, field)
+        layout.addLayout(form)
+        self.socks5_start = self.button('Проверить адрес', self.start_socks5_check)
+        self.socks5_start.setObjectName('primary')
+        layout.addWidget(self.socks5_start, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.socks5_status = QLabel()
+        self.socks5_status.setWordWrap(True)
+        self.socks5_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.socks5_status)
+        layout.addStretch()
+        return panel
+
+    def start_socks5_check(self):
+        if self.task_running() or (self.worker and self.worker.isRunning()):
+            self.socks5_status.setText('Дождитесь завершения текущей проверки.')
+            return
+        try:
+            address = str(ipaddress.IPv4Address(self.socks5_address.text().strip()))
+        except ValueError:
+            self.socks5_status.setText('Впишите один IPv4-адрес прокси.')
+            self.socks5_address.setFocus()
+            return
+        username = self.socks5_username.text()
+        password = self.socks5_password.text()
+        if password and not username:
+            self.socks5_status.setText('Укажите логин для пароля.')
+            return
+        if len(username.encode()) > 255 or len(password.encode()) > 255:
+            self.socks5_status.setText('Длина логина и пароля — до 255 байт на поле.')
+            return
+        port = self.socks5_port.value()
+        connect_timeout = self.timeout.value()
+        self.socks5_start.setEnabled(False)
+        self.socks5_status.setText(f'Проверяем {address}:{port}…')
+        self.run_task(
+            lambda: check_socks5_proxy(address, port, username=username, password=password,
+                                       connect_timeout=connect_timeout),
+            self.show_socks5_result, self.finish_socks5_check,
+        )
+
+    def show_socks5_result(self, result):
+        message = f'{result.address} · {result.status}'
+        if result.google != '—' or result.example != '—':
+            message += f'\nGoogle: {result.google} · Example: {result.example}'
+        self.finish_socks5_check(message)
+
+    def finish_socks5_check(self, message):
+        self.socks5_status.setText(message)
+        self.socks5_start.setEnabled(True)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -598,6 +684,7 @@ class Window(QMainWindow):
     def launch(self, networks, options=None, quick=''):
         if (self.worker and self.worker.isRunning()) or self.task_running():
             return
+        self.scan_mode.setCurrentIndex(0)
         if not networks:
             self.nav.setCurrentRow(SCAN)
             self.scan_tabs.setCurrentIndex(1)
@@ -637,6 +724,7 @@ class Window(QMainWindow):
         self.worker.summary.connect(self.got_summary)
         self.worker.finished.connect(self.finished)
         self.config.setEnabled(False); self.params.setEnabled(False)
+        self.scan_mode.setEnabled(False)
         self.start.setEnabled(False); self.recheck.setEnabled(False); self.clear_action.setEnabled(False)
         self.classic.setEnabled(False); self.find_first.setEnabled(False); self.speed.setEnabled(False)
         self.pause.setEnabled(True); self.stop.setEnabled(True)
@@ -683,6 +771,7 @@ class Window(QMainWindow):
 
     def finished(self):
         self.config.setEnabled(True); self.params.setEnabled(True)
+        self.scan_mode.setEnabled(True)
         self.start.setEnabled(True); self.recheck.setEnabled(True); self.clear_action.setEnabled(True)
         self.classic.setEnabled(True); self.find_first.setEnabled(True); self.speed.setEnabled(True)
         self.pause.setEnabled(False); self.stop.setEnabled(False); self.pause.setText('Пауза')
@@ -815,6 +904,7 @@ class Window(QMainWindow):
             self.routes.save()
             self.routes.key.clear()
             self.password.clear()
+            self.socks5_password.clear()
             self.save()
             event.accept()
 
