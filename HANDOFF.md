@@ -132,3 +132,7 @@ Verified with an isolated SOCKS5 tunnel and a local HTTPS server for both target
 The Scan page reuses the subnet queue, scan controls and results table for SOCKS5. The scan checks port 1080 with no credentials and reports endpoints that pass both HTTPS checks. Selected subnet rows set the scope. Without selected rows, the mode uses the primary subnet and the existing queue checkbox. Manual single-address checks can still use credentials. SOCKS5 results are held in memory for the session.
 
 The application uses the system's existing route to each proxy. On a host where a TUN device takes precedence over the Ethernet network, a diagnostic connection explicitly bound to Ethernet confirmed SOCKS5 internet access. Interface binding is outside the current app workflow. No system networking was changed.
+
+## 2026-12-10 · Scan controls and TCP port inventory
+
+The Scan page has three navigation items and a single start/stop control. Scan settings are grouped under Parameters. All ports uses selected subnet rows, with the primary network or configured queue as fallback. It records per-port TCP outcomes in memory and defaults to 500 concurrent connections and a one-second connect timeout. The HTTP and SOCKS5 modes retain their existing internet checks.
