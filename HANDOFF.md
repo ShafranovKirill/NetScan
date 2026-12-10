@@ -136,3 +136,5 @@ The application uses the system's existing route to each proxy. On a host where 
 ## 2026-12-10 · Scan controls and TCP port inventory
 
 The Scan page has three navigation items and a single start/stop control. Scan settings are grouped under Parameters. All ports uses selected subnet rows, with the primary network or configured queue as fallback. It records per-port TCP outcomes in memory and defaults to 500 concurrent connections and a one-second connect timeout. The HTTP and SOCKS5 modes retain their existing internet checks.
+
+For a manually selected open endpoint, port 1080 uses SOCKS5 and every other port uses HTTP CONNECT. Two verified HTTPS responses confirm internet access. The inventory never schedules these proxy requests automatically.

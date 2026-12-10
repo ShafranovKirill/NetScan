@@ -175,3 +175,36 @@ def test_speed_uses_the_selected_proxy_and_limits_download(monkeypatch):
     assert proxies[0] == 'http://192.0.2.10:8111'
     assert proxies[1].auth == ('demo', 'test')
     assert rate == 20
+
+
+@pytest.mark.parametrize('port, scheme', [(1080, 'socks5'), (3128, 'http'), (7777, 'http'), (1081, 'http')])
+def test_selected_endpoint_uses_one_protocol(monkeypatch, port, scheme):
+    make_client = httpx.Client
+    seen = []
+
+    def respond(request):
+        seen.append(request.url.host)
+        assert request.url.scheme == 'https'
+        if request.url.host == 'www.google.com':
+            return httpx.Response(204)
+        return httpx.Response(200, text='Example Domain')
+
+    def client(**kwargs):
+        assert kwargs['proxy'] == f'{scheme}://192.0.2.1:{port}'
+        assert kwargs['trust_env'] is False
+        assert kwargs.get('verify', True) is True
+        return make_client(transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(core.httpx, 'Client', client)
+    assert core.check_selected_proxy('192.0.2.1', port).working
+    assert seen == ['www.google.com', 'example.com']
+
+
+def test_selected_proxy_requires_authentication(monkeypatch):
+    def rejected(request):
+        raise httpx.ProxyError('407 Proxy Authentication Required')
+
+    mock_clients(monkeypatch, rejected)
+    result = core.check_selected_proxy('192.0.2.1', 8080)
+    assert not result.working
+    assert result.auth == 'Требуется'

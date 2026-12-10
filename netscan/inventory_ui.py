@@ -1,6 +1,8 @@
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QThread, Signal
-from PySide6.QtWidgets import QFormLayout, QHeaderView, QVBoxLayout, QWidget
-from qfluentwidgets import ComboBox, DoubleSpinBox, LineEdit, SpinBox, TableView
+from collections import Counter
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, Qt, QThread, Signal
+from PySide6.QtWidgets import QAbstractItemView, QFormLayout, QHeaderView, QVBoxLayout, QWidget
+from qfluentwidgets import BodyLabel, CheckBox, PushButton, DoubleSpinBox, LineEdit, SpinBox, TableView
 
 from netscan.port_inventory import DEFAULT_PORTS, PortInventory, parse_ports
 
@@ -41,6 +43,7 @@ class InventoryOptions(QWidget):
         self.timeout.setRange(.2, 5)
         self.timeout.setSingleStep(.1)
         self.timeout.setSuffix(' с')
+        self.only_internet = CheckBox('Только с интернетом')
         self.reset()
         self.ports.setText(settings.value('inventory/ports', self.ports.text()))
         self.parallel.setValue(settings.value('inventory/concurrency', 500, type=int))
@@ -48,11 +51,15 @@ class InventoryOptions(QWidget):
         for title, field in [('TCP-порты', self.ports), ('Одновременных соединений', self.parallel),
                              ('Ожидание соединения', self.timeout)]:
             layout.addRow(title, field)
+        self.only_internet.setChecked(settings.value('inventory/only_internet', False, type=bool))
+        self.only_internet.toggled.connect(lambda checked: settings.setValue('inventory/only_internet', checked))
+        layout.addRow(self.only_internet)
 
     def reset(self):
         self.ports.setText(', '.join(map(str, DEFAULT_PORTS)))
         self.parallel.setValue(500)
         self.timeout.setValue(1.)
+        self.only_internet.setChecked(False)
 
     def save(self):
         ports = parse_ports(self.ports.text())
@@ -66,32 +73,49 @@ class PortTableModel(QAbstractTableModel):
     def __init__(self, parent):
         super().__init__(parent)
         self.rows = []
+        self.counts = Counter()
+        self.outcomes = {}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else 3
+        return 0 if parent.isValid() else 4
 
     def data(self, index, role):
+        if index.isValid() and index.column() == 3 and role == Qt.ItemDataRole.ToolTipRole:
+            return self.outcomes.get(index.row(), ('', ''))[1]
         if index.isValid() and role == Qt.ItemDataRole.DisplayRole:
             row = self.rows[index.row()]
-            return (row.ip, row.port, STATUS[row.status])[index.column()]
+            outcome, detail = self.outcomes.get(index.row(), ('Не проверен', ''))
+            return (row.ip, row.port, outcome, detail)[index.column()]
 
     def headerData(self, section, orientation, role):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return ('Адрес', 'Порт', 'Состояние TCP')[section]
+            return ('Адрес', 'Порт', 'Интернет', 'Результат проверки')[section]
         return super().headerData(section, orientation, role)
 
     def append(self, rows):
+        self.counts.update(row.status for row in rows)
+        rows = [row for row in rows if row.status == 'open']
         if rows:
             self.beginInsertRows(QModelIndex(), len(self.rows), len(self.rows) + len(rows) - 1)
             self.rows.extend(rows)
             self.endInsertRows()
 
+    def set_outcome(self, index, state, detail=''):
+        if index.isValid():
+            self.outcomes[index.row()] = state, detail
+            self.dataChanged.emit(self.index(index.row(), 2), self.index(index.row(), 3))
+
+    def progress_text(self):
+        return ' · '.join(f'{STATUS[key]}: {self.counts[key]}' for key in STATUS if self.counts[key])
+
     def clear(self):
         self.beginResetModel()
         self.rows.clear()
+        self.counts.clear()
+        self.outcomes.clear()
         self.endResetModel()
 
 
@@ -101,16 +125,40 @@ class InventoryResults(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.model = PortTableModel(self)
-        proxy = QSortFilterProxyModel(self)
-        proxy.setSourceModel(self.model)
-        proxy.setFilterKeyColumn(2)
-        statuses = ['', *STATUS.values()]
-        selector = ComboBox()
-        selector.addItems(['Все состояния', *STATUS.values()])
-        selector.currentIndexChanged.connect(lambda index: proxy.setFilterFixedString(statuses[index]))
-        layout.addWidget(selector)
-        table = TableView()
-        table.setModel(proxy)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        table.verticalHeader().hide()
-        layout.addWidget(table)
+        self.proxy = QSortFilterProxyModel(self)
+        self.proxy.setSourceModel(self.model)
+        self.proxy.setFilterKeyColumn(2)
+        self.filter_hint = BodyLabel('Включён фильтр «Только с интернетом». Отключите его в параметрах, чтобы выбрать адрес для проверки.')
+        self.filter_hint.setWordWrap(True)
+        self.filter_hint.hide()
+        layout.addWidget(self.filter_hint)
+        self.table = TableView()
+        self.table.setModel(self.proxy)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        self.table.setColumnWidth(0, 150)
+        self.table.setColumnWidth(1, 80)
+        self.table.setColumnWidth(2, 145)
+        self.table.verticalHeader().hide()
+        layout.addWidget(self.table)
+        self.check = PushButton('Проверить интернет')
+        self.check.setEnabled(False)
+        layout.addWidget(self.check, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.table.selectionModel().selectionChanged.connect(self.refresh_selection)
+        self.busy = False
+
+    def filter_internet(self, checked):
+        self.filter_hint.setVisible(checked)
+        self.proxy.setFilterFixedString('Есть интернет' if checked else '')
+
+    def selected_source(self):
+        rows = self.table.selectionModel().selectedRows()
+        if len(rows) == 1:
+            return QPersistentModelIndex(self.proxy.mapToSource(rows[0]))
+        return QPersistentModelIndex()
+
+    def refresh_selection(self):
+        self.check.setEnabled(not self.busy and self.selected_source().isValid())

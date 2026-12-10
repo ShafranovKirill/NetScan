@@ -399,6 +399,56 @@ def test_port_inventory_uses_selected_subnet_and_reports_tcp_state(window, monke
     assert window.worker.wait(3000)
     APP.processEvents()
     assert sorted(attempted) == [('192.0.2.11', 1111, 1.), ('192.0.2.11', 7777, 1.)]
-    assert [row.status for row in window.inventory_results.model.rows] == ['open', 'timeout']
+    model = window.inventory_results.model
+    assert [row.status for row in model.rows] == ['open']
+    assert model.counts == {'open': 1, 'timeout': 1}
+    assert model.data(model.index(0, 2), 0) == 'Не проверен'
+    assert 'Таймаут: 1' in window.state.text()
     assert window.start.text() == 'Начать поиск'
     assert window.worker is None
+
+def test_manual_internet_check_tracks_source_row_and_live_filter(window, monkeypatch):
+    from netscan.port_inventory import PortResult
+
+    captured = []
+    calls = []
+
+    def probe(ip, port, **kwargs):
+        calls.append((ip, port, kwargs))
+        return Result(f'{ip}:{port}', '', 'SOCKS5', google='OK', example='OK')
+
+    monkeypatch.setattr(ui, 'check_selected_proxy', probe)
+    monkeypatch.setattr(window, 'run_task', lambda work, done, failed: captured.append((work, done, failed)))
+    window.scan_mode.setCurrentIndex(2)
+    view = window.inventory_results
+    view.model.append([PortResult('192.0.2.1', 7777, 'open'), PortResult('192.0.2.2', 1080, 'open')])
+    assert not calls and not view.check.isEnabled()
+    view.table.selectRow(1)
+    view.check.click()
+    assert len(captured) == 1 and not view.check.isEnabled()
+    assert view.model.data(view.model.index(1, 2), 0) == 'Проверяем…'
+    view.table.selectRow(0)
+    window.inventory_options.only_internet.setChecked(True)
+    assert window.settings.value('inventory/only_internet', type=bool)
+    assert view.proxy.rowCount() == 0
+    work, done, failed = captured.pop()
+    window.scan_mode.setCurrentIndex(0)
+    done(work())
+    window.scan_mode.setCurrentIndex(2)
+    assert calls == [('192.0.2.2', 1080, {'connect_timeout': 1.0})]
+    assert view.proxy.rowCount() == 1
+    assert view.proxy.index(0, 0).data() == '192.0.2.2'
+    assert view.proxy.index(0, 2).data() == 'Есть интернет'
+    window.inventory_options.only_internet.setChecked(False)
+    view.table.selectRow(0)
+    view.check.click()
+    work, done, failed = captured.pop()
+    done(Result('192.0.2.1:7777', '', 'Проверка', google='Таймаут'))
+    assert 'Таймаут' in view.proxy.index(0, 3).data()
+    view.table.selectRow(0)
+    view.check.click()
+    work, done, failed = captured.pop()
+    view.model.clear()
+    view.model.append([PortResult('192.0.2.3', 7777, 'open')])
+    failed('Ошибка запроса')
+    assert view.proxy.index(0, 2).data() == 'Не проверен'

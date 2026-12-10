@@ -148,10 +148,35 @@ def verify_https(client: httpx.Client, result: Result, timeout: float,
                     valid = response.status_code == 200 and b'Example Domain' in body
                 setattr(result, name, 'OK' if valid else f'Ответ {response.status_code}')
         except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.ProxyError) and not socks5 and str(exc).startswith('407'):
+                result.auth = 'Требуется'
+                result.status = 'Требуется авторизация HTTP-прокси'
+                setattr(result, name, 'Требуется авторизация')
+                return
             setattr(result, name, failure(exc, socks5=socks5))
         except SocksProtocolError:
             setattr(result, name, 'Некорректный ответ SOCKS5')
     result.status = 'Интернет проверен' if result.working else 'Проверка не пройдена полностью'
+
+
+def check_selected_proxy(ip: str, port: int, *, connect_timeout: float = 1.0) -> Result:
+    """Verify one selected endpoint through the protocol assigned to its port."""
+    ip = str(ipaddress.IPv4Address(ip))
+    if not 1 <= port <= 65535:
+        raise ValueError('Некорректный порт.')
+    socks5 = port == SOCKS5_PORT
+    scheme = 'socks5' if socks5 else 'http'
+    address = f'{ip}:{port}'
+    result = Result(address, f'{ip}/32', 'Проверка интернета')
+    start = time.monotonic()
+    request_timeout = 5.0
+    with httpx.Client(proxy=f'{scheme}://{address}', trust_env=False,
+                      timeout=httpx.Timeout(request_timeout, connect=connect_timeout),
+                      follow_redirects=False) as client:
+        verify_https(client, result, request_timeout, threading.Event(), socks5=socks5)
+    result.status = f'{scheme.upper()} · {result.status}'
+    result.elapsed_ms = round((time.monotonic() - start) * 1000)
+    return result
 
 
 def check_socks5_proxy(ip: str, port: int = SOCKS5_PORT, *, username: str = '',

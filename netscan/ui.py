@@ -13,7 +13,7 @@ from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinB
                             LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
 from netscan.appearance import apply_theme
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS, SOCKS5_PORT,
-                          check_socks5_proxy, proxy_download_speed)
+                          check_selected_proxy, check_socks5_proxy, proxy_download_speed)
 from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.routes_ui import RoutesPage
@@ -194,6 +194,7 @@ class Window(QMainWindow):
         self.table.setToolTip('Рабочий прокси подтвердил доступ к Google и Example.com по HTTPS с проверкой сертификатов.')
         scan.addWidget(self.table, 1)
         self.inventory_results = InventoryResults()
+        self.inventory_results.check.clicked.connect(self.check_inventory_selection)
         scan.addWidget(self.inventory_results, 1)
         self.inventory_results.hide()
         self.empty = QLabel('Список пуст. Добавьте подсети и начните поиск.'); self.empty.setObjectName('muted'); scan.addWidget(self.empty)
@@ -290,6 +291,8 @@ class Window(QMainWindow):
         self.proxy_fields = (self.port, self.parallel, self.timeout, self.limit, self.username,
                              self.password, self.remember, show_password, note, self.only_working)
         self.inventory_options = InventoryOptions(self.settings)
+        self.inventory_options.only_internet.toggled.connect(self.inventory_results.filter_internet)
+        self.inventory_results.filter_internet(self.inventory_options.only_internet.isChecked())
         form.insertRow(0, self.inventory_options)
         self.inventory_options.hide()
         self.socks5_panel = self.build_socks5_panel()
@@ -718,7 +721,33 @@ class Window(QMainWindow):
 
     def inventory_progress(self, done, total):
         self.progress.setValue(round(done * 100 / total) if total else 0)
-        self.state.setText(f'Проверено TCP-портов: {done:,} / {total:,}')
+        counts = self.inventory_results.model.progress_text()
+        self.state.setText(f'Проверено TCP-портов: {done:,} / {total:,}  {counts}')
+
+    def check_inventory_selection(self):
+        view = self.inventory_results
+        index = view.selected_source()
+        if self.scan_mode.currentIndex() != 2 or not index.isValid() or self.task_running() or view.busy:
+            return
+        endpoint = view.model.rows[index.row()]
+        timeout = self.inventory_options.timeout.value()
+        view.busy = True
+        view.refresh_selection()
+        view.model.set_outcome(index, 'Проверяем…')
+
+        def finish(state, detail):
+            view.model.set_outcome(index, state, detail)
+            view.busy = False
+            view.refresh_selection()
+
+        def completed(result):
+            detail = result.status
+            if result.google != '—' or result.example != '—':
+                detail += f' · Google: {result.google} · Example: {result.example}'
+            finish('Есть интернет' if result.working else 'Не подтверждён', detail)
+
+        self.run_task(lambda: check_selected_proxy(endpoint.ip, endpoint.port, connect_timeout=timeout),
+                      completed, lambda message: finish('Ошибка', message))
 
     def source_scan_worker(self, subnet):
         options = self.options()
@@ -850,7 +879,8 @@ class Window(QMainWindow):
         self.start.setEnabled(True); self.clear_action.setEnabled(True)
         self.classic.setEnabled(True); self.find_first.setEnabled(True); self.speed.setEnabled(True)
         if isinstance(self.worker, InventoryWorker):
-            self.state.setText(f'{self.last_summary} · проверено TCP-портов: {self.inventory_results.model.rowCount()}')
+            model = self.inventory_results.model
+            self.state.setText(f'{self.last_summary} · проверено TCP-портов: {sum(model.counts.values())}  {model.progress_text()}')
             self.worker.deleteLater()
             self.worker = None
             self.refresh_scan_controls()
