@@ -86,8 +86,9 @@ def test_socks5_mode_checks_one_address_without_recording_it(window, monkeypatch
     monkeypatch.setattr(window, 'launch', lambda *args: pytest.fail('Unexpected HTTP scan'))
     window.nav.setCurrentRow(ui.SCAN)
     window.scan_mode.setCurrentIndex(1)
-    assert window.scan_tabs.isHidden()
-    assert window.start.isHidden()
+    assert not window.scan_tabs.isHidden()
+    assert not window.start.isHidden()
+    window.scan_tabs.setCurrentIndex(window.socks5_check_tab)
     window.socks5_address.setText('192.0.2.0/24')
     window.socks5_start.click()
     assert not calls
@@ -97,8 +98,49 @@ def test_socks5_mode_checks_one_address_without_recording_it(window, monkeypatch
     assert 'Тест пройден' in window.socks5_status.text()
     assert window.table.rowCount() == 0
     window.scan_mode.setCurrentIndex(0)
-    assert not window.scan_tabs.isHidden()
-    assert not window.start.isHidden()
+    assert not window.scan_tabs.isTabVisible(window.socks5_check_tab)
+
+
+def test_socks5_scans_selected_subnets_into_results(window, monkeypatch):
+    probes = []
+    saved = []
+
+    def check(address, port, **kwargs):
+        probes.append((address, port, kwargs))
+        if address == '192.0.2.10':
+            return Result(f'{address}:{port}', '', 'Интернет проверен', google='OK', example='OK')
+        return Result(f'{address}:{port}', '', 'TCP-порт открыт')
+
+    monkeypatch.setattr('netscan.core.check_socks5_proxy', check)
+    monkeypatch.setattr(ui, 'save_history', lambda results: saved.append(list(results)))
+    classic = Result('192.0.2.1:3128', '192.0.2.1/32', 'Интернет проверен', google='OK', example='OK')
+    window.add_result(classic)
+    window.add_text('192.0.2.10\n192.0.2.11\n192.0.2.12')
+    window.networks.item(0).setSelected(True)
+    window.networks.item(1).setSelected(True)
+    window.port.setValue(8111)
+    window.username.setText('http-user')
+    window.password.setText('http-test-password')
+    window.nav.setCurrentRow(ui.SCAN)
+    window.scan_mode.setCurrentIndex(1)
+    window.scan_tabs.setCurrentIndex(1)
+    window.start.click()
+    assert window.worker.wait(3000)
+    APP.processEvents()
+
+    assert window.scan_tabs.currentIndex() == 0
+    assert window.progress.value() == 100
+    assert sorted((ip, port) for ip, port, _ in probes) == [('192.0.2.10', 1080), ('192.0.2.11', 1080)]
+    assert all('username' not in options and 'password' not in options for _, _, options in probes)
+    assert window.table.rowCount() == 1
+    assert window.table.item(0, 0).text() == '192.0.2.10:1080'
+    assert window.results[0].subnet == '192.0.2.10/32'
+    assert saved == [[classic]]
+
+    window.scan_mode.setCurrentIndex(0)
+    assert window.table.item(0, 0).text() == classic.address
+    window.scan_mode.setCurrentIndex(1)
+    assert window.table.item(0, 0).text() == '192.0.2.10:1080'
 
 
 def test_credentials_only_saved_on_explicit_choice(window, monkeypatch):

@@ -11,6 +11,7 @@ import httpx
 from socksio.exceptions import ProtocolError as SocksProtocolError
 
 MAX_HOSTS = 65536
+SOCKS5_PORT = 1080
 
 
 def normalize_networks(text: str) -> list[str]:
@@ -153,11 +154,12 @@ def verify_https(client: httpx.Client, result: Result, timeout: float,
     result.status = 'Интернет проверен' if result.working else 'Проверка не пройдена полностью'
 
 
-def check_socks5_proxy(ip: str, port: int = 1080, *, username: str = '',
+def check_socks5_proxy(ip: str, port: int = SOCKS5_PORT, *, username: str = '',
                        password: str = '', connect_timeout: float = 0.8,
-                       request_timeout: float = 5.0) -> Result:
+                       request_timeout: float = 5.0,
+                       stop: threading.Event | None = None) -> Result:
     ip = str(ipaddress.IPv4Address(ip))
-    # This check accepts one explicit endpoint and never uses the subnet scanner.
+    stop = stop or threading.Event()
     address = f'{ip}:{port}'
     result = Result(address, f'{ip}/32', 'TCP-порт недоступен')
     start = time.monotonic()
@@ -166,19 +168,35 @@ def check_socks5_proxy(ip: str, port: int = 1080, *, username: str = '',
             pass
     except OSError:
         return result
+    if stop.is_set():
+        result.status = 'TCP-порт открыт · Проверка остановлена'
+        return result
     auth = (username, password) if username else None
     proxy = httpx.Proxy(f'socks5://{address}', auth=auth)
     with httpx.Client(proxy=proxy, trust_env=False, timeout=request_timeout,
                       follow_redirects=False) as client:
-        verify_https(client, result, request_timeout, threading.Event(), socks5=True)
+        verify_https(client, result, request_timeout, stop, socks5=True)
     result.status = f'TCP-порт открыт · {result.status}'
     result.elapsed_ms = round((time.monotonic() - start) * 1000)
     return result
 
 
+def test_socks5_proxy(ip: str, subnet: str, options: Options,
+                     stop: threading.Event) -> Result | None:
+    if stop.is_set():
+        return None
+    result = check_socks5_proxy(ip, SOCKS5_PORT, connect_timeout=options.connect_timeout,
+                                request_timeout=options.request_timeout, stop=stop)
+    if result.working:
+        result.subnet = subnet
+        return result
+    return None
+
+
 class Scanner:
-    def __init__(self, options: Options):
+    def __init__(self, options: Options, *, socks5: bool = False):
         self.options = options
+        self.socks5 = socks5
         self.stop = threading.Event()
         self.paused = threading.Event()
         self.found = 0
@@ -194,6 +212,7 @@ class Scanner:
             raise ValueError(f'За один запуск разрешено до {MAX_HOSTS} адресов.')
         total = host_count(networks)
         seen = set()
+        check = test_socks5_proxy if self.socks5 else test_proxy
         with ThreadPoolExecutor(max_workers=self.options.concurrency) as pool:
             for network in networks:
                 hosts = iter(ipaddress.ip_network(network).hosts())
@@ -215,7 +234,7 @@ class Scanner:
                             on_progress(self.completed, total, network)
                             continue
                         seen.add(ip)
-                        f = pool.submit(test_proxy, ip, network, self.options, self.stop)
+                        f = pool.submit(check, ip, network, self.options, self.stop)
                         pending[f] = ip
                     if not pending:
                         self.stop.wait(0.1)
