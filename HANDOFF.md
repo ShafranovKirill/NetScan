@@ -120,3 +120,9 @@ On isolated Throne 1.4.1, three synthetic endpoints took 2.56 seconds as three s
 ## 2026-12-09 · Live connection control (0.10.0)
 
 Home polls the Throne connection every two seconds and checks the active profile again before stopping. The separate VPN-off action keeps the academic HTTP connection. Verified idle, active and externally switched profiles on an isolated Throne 1.4.1. Release CI checks the installed application on Windows and Debian 12 amd64.
+
+## 2026-12-10 · Single-address SOCKS5 check
+
+The Scan page has a Classic (HTTP) / SOCKS5 selector. SOCKS5 accepts one IPv4 address, defaults to port 1080 and accepts optional per-check credentials. It verifies TCP and then both existing HTTPS targets through an explicit SOCKS5 proxy with TLS verification. The result is displayed in the panel. The subnet queue, HTTP result history and export use the classic mode.
+
+Verified with an isolated SOCKS5 tunnel and a local HTTPS server for both targets, with optional and invalid credentials, upstream refusal, and a non-SOCKS reply. No academy network traffic was sent.
