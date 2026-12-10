@@ -126,3 +126,9 @@ Home polls the Throne connection every two seconds and checks the active profile
 The Scan page has a Classic (HTTP) / SOCKS5 selector. SOCKS5 accepts one IPv4 address, defaults to port 1080 and accepts optional per-check credentials. It verifies TCP and then both existing HTTPS targets through an explicit SOCKS5 proxy with TLS verification. The result is displayed in the panel. The subnet queue, HTTP result history and export use the classic mode.
 
 Verified with an isolated SOCKS5 tunnel and a local HTTPS server for both targets, with optional and invalid credentials, upstream refusal, and a non-SOCKS reply. No academy network traffic was sent.
+
+## 2026-12-10 · SOCKS5 subnet scanning
+
+The Scan page reuses the subnet queue, scan controls and results table for SOCKS5. The scan checks port 1080 with no credentials and reports endpoints that pass both HTTPS checks. Selected subnet rows set the scope. Without selected rows, the mode uses the primary subnet and the existing queue checkbox. Manual single-address checks can still use credentials. SOCKS5 results are held in memory for the session.
+
+The application uses the system's existing route to each proxy. On a host where a TUN device takes precedence over the Ethernet network, a diagnostic connection explicitly bound to Ethernet confirmed SOCKS5 internet access. Interface binding is outside the current app workflow. No system networking was changed.

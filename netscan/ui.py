@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel,
 from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinBox, FluentIcon,
                             LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
 from netscan.appearance import apply_theme
-from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS,
+from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS, SOCKS5_PORT,
                           check_socks5_proxy, proxy_download_speed)
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.routes_ui import RoutesPage
@@ -87,7 +87,9 @@ class Window(QMainWindow):
         self.quick = ''
         self.quick_result = None
         self.throne_previous.connect(self.save_previous_route)
-        self.results = []
+        self.classic_results = []
+        self.socks5_results = []
+        self.results = self.classic_results
         self.last_summary = ''
         self.setWindowIcon(QIcon(str(Path(__file__).with_name('data') / 'icon.png')))
         root = QWidget(); self.setCentralWidget(root)
@@ -166,9 +168,6 @@ class Window(QMainWindow):
         self.scan_tabs = QTabWidget()
         self.scan_tabs.setDocumentMode(True)
         scan_frame.addWidget(self.scan_tabs, 1)
-        self.socks5_panel = self.build_socks5_panel()
-        self.socks5_panel.hide()
-        scan_frame.addWidget(self.socks5_panel, 1)
         self.pages.addWidget(scan_shell)
         self.scan_all = QCheckBox('Включить остальные подсети из очереди')
         self.scan_all.setChecked(self.settings.value('scan_all', False, type=bool))
@@ -209,7 +208,7 @@ class Window(QMainWindow):
         export_menu = QMenu(export_button)
         self.neko_copy = export_menu.addAction('Nekoray — скопировать HTTP-ссылки', lambda: self.copy_links(native=False))
         self.neko_file = export_menu.addAction('Nekoray — сохранить TXT', lambda: self.export_links(native=False))
-        export_menu.addAction('Таблица CSV', self.export)
+        self.csv_action = export_menu.addAction('Таблица CSV', self.export)
         export_menu.addSeparator()
         self.clear_action = export_menu.addAction('Очистить результаты', self.clear_results)
         export_button.setMenu(export_menu); sharing.addWidget(export_button); scan.addLayout(sharing)
@@ -238,6 +237,7 @@ class Window(QMainWindow):
         self.networks = QListWidget(); self.networks.setObjectName('networks')
         self.networks.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.networks.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.networks.itemSelectionChanged.connect(self.refresh_scan_scope)
         self.networks.model().rowsMoved.connect(lambda *args: self.save())
         box.addWidget(self.networks, 1)
         saved = self.settings.value('networks', [])
@@ -307,6 +307,8 @@ class Window(QMainWindow):
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
         settings_scroll.setWidget(params_page)
         self.scan_tabs.addTab(settings_scroll, 'Параметры')
+        self.socks5_check_tab = self.scan_tabs.addTab(self.build_socks5_panel(), 'Проверка адреса')
+        self.scan_tabs.setTabVisible(self.socks5_check_tab, False)
         self.throne_page = ThronePage(self)
         self.pages.addWidget(self.throne_page)
         self.startup_checked = False
@@ -359,16 +361,30 @@ class Window(QMainWindow):
             self.connection_panel.refresh()
 
     def refresh_scan_controls(self):
-        classic_page = self.nav.currentRow() == SCAN and self.scan_mode.currentIndex() == 0
+        scan_page = self.nav.currentRow() == SCAN
         scanning = bool(self.worker and self.worker.isRunning())
-        self.start.setVisible(classic_page)
-        self.pause.setVisible(scanning or classic_page)
-        self.stop.setVisible(scanning or classic_page)
-        self.progress.setVisible(scanning or classic_page)
+        self.start.setVisible(scan_page)
+        self.pause.setVisible(scanning or scan_page)
+        self.stop.setVisible(scanning or scan_page)
+        self.progress.setVisible(scanning or scan_page)
 
     def change_scan_mode(self, index):
-        self.scan_tabs.setVisible(index == 0)
-        self.socks5_panel.setVisible(index == 1)
+        socks5 = index == 1
+        self.results = self.socks5_results if socks5 else self.classic_results
+        self.table.setRowCount(0)
+        for result in self.results:
+            self.add_result_row(result)
+        self.update_result_count()
+        self.scan_tabs.setTabVisible(self.socks5_check_tab, socks5)
+        self.share.setVisible(not socks5)
+        self.speed.setVisible(not socks5)
+        self.include_credentials.setVisible(not socks5)
+        self.csv_action.setVisible(not socks5)
+        self.set_nekoray_actions(not socks5 and self.show_neko.isChecked())
+        self.start.setText(f'Искать SOCKS5 на порту {SOCKS5_PORT}' if socks5 else 'Начать поиск')
+        self.start.setToolTip('Поиск без авторизации. Для прокси с паролем используйте «Проверка адреса».' if socks5 else '')
+        self.port.setEnabled(not socks5)
+        self.refresh_scan_scope()
         self.refresh_scan_controls()
 
     def build_socks5_panel(self):
@@ -382,7 +398,7 @@ class Window(QMainWindow):
         self.socks5_address.returnPressed.connect(self.start_socks5_check)
         self.socks5_port = QSpinBox()
         self.socks5_port.setRange(1, 65535)
-        self.socks5_port.setValue(1080)
+        self.socks5_port.setValue(SOCKS5_PORT)
         self.socks5_username = QLineEdit()
         self.socks5_username.setPlaceholderText('Если требуется')
         self.socks5_password = QLineEdit()
@@ -447,9 +463,12 @@ class Window(QMainWindow):
             QTimer.singleShot(0, self.throne_page.startup)
 
     def set_nekoray(self, visible):
+        self.set_nekoray_actions(visible and self.scan_mode.currentIndex() == 0)
+        self.settings.setValue('show_nekoray', visible)
+
+    def set_nekoray_actions(self, visible):
         self.neko_copy.setVisible(visible)
         self.neko_file.setVisible(visible)
-        self.settings.setValue('show_nekoray', visible)
 
     def reset_defaults(self):
         if self.task_running() or (self.worker and self.worker.isRunning()):
@@ -528,7 +547,8 @@ class Window(QMainWindow):
                 raise ThroneError('Не удалось скачать тестовые данные через этот прокси.') from None
 
         def done(speed):
-            self.table.item(row, 8).setText(speed)
+            if self.results is self.classic_results:
+                self.table.item(row, 8).setText(speed)
             self.state.setText(f'{address} • загрузка {speed} Мбит/с')
 
         if self.run_task(run, done, self.state.setText):
@@ -557,7 +577,7 @@ class Window(QMainWindow):
         number = self.networks.count()
         self.queue_summary.setText(f'Подсетей в очереди · {number}')
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
-        self.scan_scope.setText(f'Основная подсеть  {priority}')
+        self.refresh_scan_scope()
         self.home_priority.setText(f'Первая подсеть быстрого поиска — {priority}')
         choices = prioritize(self.queue(), priority)
         if choices != [self.primary.itemText(i) for i in range(self.primary.count())]:
@@ -566,6 +586,12 @@ class Window(QMainWindow):
             self.primary.addItems(choices)
             self.primary.setEditText(current or priority)
         self.empty.setText('Список пуст. Добавьте подсети и начните поиск.' if not number else 'Результаты появятся после начала поиска.')
+
+    def refresh_scan_scope(self):
+        selected = len(self.networks.selectedItems()) if self.scan_mode.currentIndex() == 1 else 0
+        self.scan_all.setEnabled(not selected)
+        priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
+        self.scan_scope.setText(f'Выбрано подсетей: {selected}' if selected else f'Основная подсеть  {priority}')
 
     def save_parameters(self):
         try:
@@ -658,7 +684,12 @@ class Window(QMainWindow):
     def start_scan(self):
         networks = self.queue()
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
-        self.launch(prioritize(networks, priority) if self.scan_all.isChecked() else [priority])
+        scope = prioritize(networks, priority) if self.scan_all.isChecked() else [priority]
+        if self.scan_mode.currentIndex() == 1:
+            selected = {item.text() for item in self.networks.selectedItems()}
+            self.launch([network for network in networks if network in selected] or scope, socks5=True)
+        else:
+            self.launch(scope)
 
     def source_scan_worker(self, subnet):
         options = self.options()
@@ -681,10 +712,10 @@ class Window(QMainWindow):
         networks = prioritize(self.queue(), priority) if self.scan_all.isChecked() else [priority]
         self.launch(networks, self.options(), quick='first')
 
-    def launch(self, networks, options=None, quick=''):
+    def launch(self, networks, options=None, quick='', *, socks5=False):
         if (self.worker and self.worker.isRunning()) or self.task_running():
             return
-        self.scan_mode.setCurrentIndex(0)
+        self.scan_mode.setCurrentIndex(int(socks5))
         if not networks:
             self.nav.setCurrentRow(SCAN)
             self.scan_tabs.setCurrentIndex(1)
@@ -694,7 +725,7 @@ class Window(QMainWindow):
         if host_count(networks) > MAX_HOSTS:
             self.error(f'За один запуск — не более {MAX_HOSTS} адресов. Разделите список.')
             return
-        if self.remember.isChecked():
+        if not socks5 and self.remember.isChecked():
             try:
                 save_credentials(self.username.text(), self.password.text())
             except RuntimeError as exc:
@@ -709,15 +740,20 @@ class Window(QMainWindow):
             self.scan_tabs.setCurrentIndex(0)
             self.quick_diagnostics.show()
         else:
-            self.results = []
+            self.results.clear()
             self.table.setRowCount(0)
             self.count.setText('0 рабочих · 0 найдено')
             self.empty.hide()
             self.nav.setCurrentRow(SCAN)
-        options = options or self.options()
+        if socks5:
+            self.scan_tabs.setCurrentIndex(0)
+            options = Options(port=SOCKS5_PORT, concurrency=self.parallel.value(),
+                              connect_timeout=self.timeout.value(), limit=self.limit.value())
+        else:
+            options = options or self.options()
         if quick:
             options.limit = 1
-        scanner = Scanner(options)
+        scanner = Scanner(options, socks5=socks5)
         self.worker = Worker(scanner, networks)
         self.worker.result.connect(self.scan_result)
         self.worker.progress.connect(self.update_progress)
@@ -746,6 +782,10 @@ class Window(QMainWindow):
 
     def add_result(self, result):
         self.results.append(result)
+        self.add_result_row(result)
+        self.update_result_count()
+
+    def add_result_row(self, result):
         row = self.table.rowCount(); self.table.insertRow(row)
         values = [result.address, result.status, result.google, result.example, result.auth, result.http, str(result.elapsed_ms), result.checked, '—']
         for col, value in enumerate(values):
@@ -754,8 +794,10 @@ class Window(QMainWindow):
                 item.setForeground(QColor('#5ee6b3' if result.working else '#f3c47a'))
             self.table.setItem(row, col, item)
         self.table.setRowHidden(row, self.only_working.isChecked() and not result.working)
+
+    def update_result_count(self):
         self.count.setText(f'{sum(r.working for r in self.results)} рабочих · {len(self.results)} найдено')
-        self.empty.hide()
+        self.empty.setVisible(not self.results)
 
     def filter_rows(self):
         for row, result in enumerate(self.results):
@@ -788,6 +830,7 @@ class Window(QMainWindow):
         self.state.setText(f'{self.last_summary} • {sum(r.working for r in self.results)} рабочих прокси')
         if self.last_summary == 'Завершено':
             self.progress.setValue(100)
+        self.update_result_count()
         self.persist_results()
         self.change_page(self.nav.currentRow())
 
@@ -805,7 +848,8 @@ class Window(QMainWindow):
     def retest(self):
         if not self.results:
             self.error('Пока нет найденных адресов.'); return
-        self.launch(list(dict.fromkeys(r.address.split(':')[0] + '/32' for r in self.results)))
+        self.launch(list(dict.fromkeys(r.address.split(':')[0] + '/32' for r in self.results)),
+                    socks5=self.scan_mode.currentIndex() == 1)
 
     def selected_results(self, working_only=False):
         visible = [row for row in range(len(self.results)) if not self.table.isRowHidden(row)]
@@ -851,13 +895,13 @@ class Window(QMainWindow):
     def persist_results(self):
         if os.environ.get('NETSCAN_NO_HISTORY') == '1': return
         try:
-            save_history(self.results)
+            save_history(self.classic_results)
         except (OSError, ValueError):
             self.state.setText('Результаты доступны в окне, но не удалось сохранить историю.')
 
     def clear_results(self):
         if self.task_running() or (self.worker and self.worker.isRunning()): return
-        self.results = []; self.table.setRowCount(0); self.count.setText('0 рабочих · 0 найдено')
+        self.results.clear(); self.table.setRowCount(0); self.update_result_count()
         self.refresh_queue(); self.empty.show(); self.persist_results()
         self.state.setText('Сохранённые результаты очищены')
 
