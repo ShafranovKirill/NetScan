@@ -569,3 +569,45 @@ def test_throne_key_recovered_when_vault_unlocks(window, monkeypatch):
     assert window.routes.client_options()[1] == 'synthetic-key'
     assert authenticated == ['synthetic-key']
     assert 'synthetic-key' not in open(window.settings.fileName(), encoding='utf-8').read()
+
+
+def test_saved_vpn_survives_profile_list_without_it(window, monkeypatch):
+    from types import SimpleNamespace
+    from netscan import connection_ui
+
+    panel = window.connection_panel
+    window.settings.setValue('connection/vpn_instance', 'test-instance')
+    panel.set_chain(42, 'Saved VPN', 'xray')
+    reopened = QSettings(window.settings.fileName(), QSettings.Format.IniFormat)
+    assert reopened.value('connection/native_name') == 'Saved VPN'
+    assert reopened.value('connection/native_id', type=int) == 42
+
+    profiles = []
+    client = SimpleNamespace(
+        snapshot=lambda **kwargs: ({'state': 'stopped'}, []),
+        profiles=lambda: list(profiles),
+        owned=SimpleNamespace(settings=SimpleNamespace(group=lambda: 'test-instance')),
+    )
+    monkeypatch.setattr(connection_ui, 'Throne', lambda *args: client)
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(run()))
+    monkeypatch.setattr(panel.live, 'refresh', lambda: None)
+    panel.refresh()
+    assert panel.vpn_label.text() == 'Saved VPN'
+    assert not panel.vpn_available
+    assert not panel.remove_vpn.isEnabled()
+
+    profiles.append({'id': 42, 'type': 'xray', 'name': 'Saved VPN'})
+    panel.refresh()
+    assert panel.vpn_label.text() == 'Saved VPN'
+    assert panel.vpn_available
+
+
+def test_subscriptions_only_offer_list_refresh(window):
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QPushButton
+
+    page = window.subscriptions
+    captions = {widget.text() for widget in page.findChildren(QPushButton) + page.findChildren(QAction)}
+    assert 'Обновить список' in captions
+    assert 'Обновить подписку' not in captions
+    assert 'Обновить средствами Throne' not in captions

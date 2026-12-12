@@ -113,6 +113,7 @@ class ConnectionPanel(QFrame):
         self.window = window
         self.address = window.settings.value('connection/hop', CLASSIC)
         self.chain_id = None
+        self.vpn_available = True
         self.active_id = None
         self.connection_status = {}
         self.api_instance = None
@@ -258,6 +259,8 @@ class ConnectionPanel(QFrame):
         self.vpn_label.setText(settings.value('connection/native_name', 'Без VPN') if self.chain_id is not None else 'Без VPN')
         self.vpn_hint.setText(('Готовый профиль Xray' if self.kind == 'xray' else 'Базовая цепочка Throne') if self.chain_id is not None
                               else 'По желанию. Можно подключиться только через источник.')
+        if self.chain_id is not None and not self.vpn_available:
+            self.vpn_hint.setText('Сохранённый профиль пока недоступен в Throne.')
         self.choose.setText('Сменить VPN' if self.chain_id is not None else 'Добавить VPN')
         self.remove_vpn.setVisible(self.chain_id is not None)
         self.update_power()
@@ -269,8 +272,8 @@ class ConnectionPanel(QFrame):
                   'connecting': 'Подключаем…', 'stopping': 'Отключаем…'}
         self.enable.setText(labels.get(self.action, 'Нет связи с Throne'))
         available = self.action in ('start', 'stop', 'switch')
-        self.enable.setEnabled(available)
-        self.remove_vpn.setEnabled(available)
+        self.enable.setEnabled(available and (not use_vpn or self.chain_id is None or self.vpn_available))
+        self.remove_vpn.setEnabled(available and self.vpn_available)
         self.remove_vpn.setText('Выключить VPN' if self.active_id == self.chain_id else 'Включить VPN')
 
     def receive_status(self, status):
@@ -304,6 +307,7 @@ class ConnectionPanel(QFrame):
             self.receive_status({'state': 'stopping'})
 
     def clear_chain(self):
+        self.vpn_available = True
         self.window.settings.remove('connection/native_id')
         self.window.settings.remove('connection/native_name')
         self.window.settings.remove('connection/vpn_kind')
@@ -315,6 +319,8 @@ class ConnectionPanel(QFrame):
         self.window.settings.setValue('connection/native_id', profile_id)
         self.window.settings.setValue('connection/native_name', name)
         self.window.settings.setValue('connection/use_vpn', True)
+        self.window.settings.sync()
+        self.vpn_available = True
         self.update_targets()
 
     def refresh(self):
@@ -333,8 +339,8 @@ class ConnectionPanel(QFrame):
             saved_instance = self.window.settings.value('connection/vpn_instance', instance)
             if self.chain_id is not None:
                 saved = next((p for p in profiles if p['id'] == self.chain_id), None)
-                if saved_instance != instance or not saved or (self.kind == 'chain' and saved['type'] != 'chain'):
-                    self.clear_chain()
+                self.vpn_available = bool(saved_instance == instance and saved
+                                          and (self.kind != 'chain' or saved['type'] == 'chain'))
             self.recover_last_connection(profiles, instance)
             self.api_instance = instance
             self.live.monitor_options = options
@@ -372,6 +378,9 @@ class ConnectionPanel(QFrame):
             return
         if use_vpn is None:
             use_vpn = self.window.settings.value('connection/use_vpn', True, type=bool)
+        if use_vpn and self.chain_id is not None and not self.vpn_available:
+            self.window.state.setText('Сохранённый VPN недоступен. Выберите доступный профиль в Throne.')
+            return
         native_id = self.native_id
         target = self.chain_id if use_vpn else None
         options = self.window.routes.client_options()

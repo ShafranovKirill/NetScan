@@ -146,3 +146,7 @@ When the local Throne API is offline, startup opens the Scan page. Connecting to
 ## 2026-12-12 · Throne key recovery
 
 NetScan reads the saved Throne API key in the background. A locked or unavailable system vault triggers a retry without the paste dialog, and the key stays in the OS vault. An explicit connection to an already-running Throne checks the stored key before asking for a replacement.
+
+## 2026-12-12 · Subscription list and saved VPN selection
+
+The subscription page refreshes its local list from Throne. The commands to download subscription updates were removed from the page. Home flushes the VPN selection to settings when selected. A successful profile listing that omits the saved profile marks the selection unavailable and preserves it for a later refresh.
