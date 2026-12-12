@@ -4,7 +4,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelInd
 from PySide6.QtWidgets import QAbstractItemView, QFormLayout, QHeaderView, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CheckBox, PushButton, DoubleSpinBox, LineEdit, SpinBox, TableView
 
-from netscan.port_inventory import DEFAULT_PORTS, PortInventory, parse_ports
+from netscan.port_inventory import DEFAULT_CONCURRENCY, DEFAULT_PORTS, MAX_CONCURRENCY, PortInventory, parse_ports
 
 
 STATUS = {'open': 'Открыт', 'closed': 'Закрыт', 'timeout': 'Таймаут',
@@ -38,7 +38,7 @@ class InventoryOptions(QWidget):
         layout = QFormLayout(self)
         self.ports = LineEdit()
         self.parallel = SpinBox()
-        self.parallel.setRange(1, 500)
+        self.parallel.setRange(1, MAX_CONCURRENCY)
         self.timeout = DoubleSpinBox()
         self.timeout.setRange(.2, 5)
         self.timeout.setSingleStep(.1)
@@ -46,7 +46,7 @@ class InventoryOptions(QWidget):
         self.only_internet = CheckBox('Только с интернетом')
         self.reset()
         self.ports.setText(settings.value('inventory/ports', self.ports.text()))
-        self.parallel.setValue(settings.value('inventory/concurrency', 500, type=int))
+        self.parallel.setValue(settings.value('inventory/concurrency', DEFAULT_CONCURRENCY, type=int))
         self.timeout.setValue(settings.value('inventory/timeout', 1., type=float))
         for title, field in [('TCP-порты', self.ports), ('Одновременных соединений', self.parallel),
                              ('Ожидание соединения', self.timeout)]:
@@ -57,7 +57,7 @@ class InventoryOptions(QWidget):
 
     def reset(self):
         self.ports.setText(', '.join(map(str, DEFAULT_PORTS)))
-        self.parallel.setValue(500)
+        self.parallel.setValue(DEFAULT_CONCURRENCY)
         self.timeout.setValue(1.)
         self.only_internet.setChecked(False)
 

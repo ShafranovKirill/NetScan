@@ -16,6 +16,7 @@ from netscan.core import (Options, Scanner, Result, normalize_networks, host_cou
                           check_selected_proxy, check_socks5_proxy, proxy_download_speed)
 from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
+from netscan.source_ui import SourceDialog
 from netscan.routes_ui import RoutesPage
 from netscan.throne_page import ThronePage
 from netscan.subscriptions import SubscriptionsPage
@@ -82,6 +83,10 @@ class Window(QMainWindow):
         self.task = None
         self.task_callbacks = None
         self.pending_page = None
+        self.closing = False
+        self.close_timer = QTimer(self)
+        self.close_timer.setInterval(50)
+        self.close_timer.timeout.connect(self.close_when_idle)
         self.quick = ''
         self.quick_result = None
         self.throne_previous.connect(self.save_previous_route)
@@ -159,7 +164,7 @@ class Window(QMainWindow):
         self.scan_mode.setAccessibleName('Режим сканирования')
         self.scan_mode.addItems(['Классика (HTTP)', 'SOCKS5', 'Все порты'])
         scan_header.addWidget(self.scan_mode)
-        self.scan_connect = self.button('Подключить Throne', lambda: self.throne_page.open_connection())
+        self.scan_connect = self.button('Подключить Throne', lambda: self.throne_page.request_connection())
         self.scan_connect.hide()
         scan_header.addWidget(self.scan_connect)
         scan_frame.addLayout(scan_header)
@@ -350,6 +355,8 @@ class Window(QMainWindow):
                 self.state.setText('Не удалось загрузить сохранённые результаты')
 
     def change_page(self, index):
+        if self.closing:
+            return
         self.pages.setCurrentIndex(index)
         self.refresh_scan_controls()
         self.pending_page = None
@@ -424,7 +431,7 @@ class Window(QMainWindow):
         return panel
 
     def start_socks5_check(self):
-        if self.task_running() or (self.worker and self.worker.isRunning()):
+        if self.closing or self.task_running() or self.worker is not None:
             self.socks5_status.setText('Дождитесь завершения текущей проверки.')
             return
         try:
@@ -468,7 +475,7 @@ class Window(QMainWindow):
             QTimer.singleShot(0, self.throne_page.startup)
 
     def reset_defaults(self):
-        if self.task_running() or (self.worker and self.worker.isRunning()):
+        if self.closing or self.task_running() or self.worker is not None:
             self.state.setText('Дождитесь завершения текущей операции.')
             return
         if QMessageBox.question(self, 'Сбросить настройки NetScan?',
@@ -503,7 +510,7 @@ class Window(QMainWindow):
         return self.task is not None
 
     def run_task(self, work, success, failure):
-        if self.task_running():
+        if self.closing or self.task_running():
             return False
         self.task_callbacks = success, failure
         self.task = Task(work, self)
@@ -514,10 +521,12 @@ class Window(QMainWindow):
         return True
 
     def task_succeeded(self, value):
-        self.task_callbacks[0](value)
+        if not self.closing:
+            self.task_callbacks[0](value)
 
     def task_failed(self, message):
-        self.task_callbacks[1](message)
+        if not self.closing:
+            self.task_callbacks[1](message)
 
     def task_finished(self):
         self.task.deleteLater()
@@ -702,7 +711,7 @@ class Window(QMainWindow):
             self.launch(scope)
 
     def launch_inventory(self, networks):
-        if self.task_running() or (self.worker and self.worker.isRunning()):
+        if self.closing or self.task_running() or self.worker is not None:
             return
         try:
             scanner = self.inventory_options.save()
@@ -721,13 +730,15 @@ class Window(QMainWindow):
 
     def inventory_progress(self, done, total):
         self.progress.setValue(round(done * 100 / total) if total else 0)
+        if self.closing or self.worker.scanner.stop.is_set():
+            return
         counts = self.inventory_results.model.progress_text()
         self.state.setText(f'Проверено TCP-портов: {done:,} / {total:,}  {counts}')
 
     def check_inventory_selection(self):
         view = self.inventory_results
         index = view.selected_source()
-        if self.scan_mode.currentIndex() != 2 or not index.isValid() or self.task_running() or view.busy:
+        if self.closing or self.scan_mode.currentIndex() != 2 or not index.isValid() or self.task_running() or view.busy:
             return
         endpoint = view.model.rows[index.row()]
         timeout = self.inventory_options.timeout.value()
@@ -753,6 +764,8 @@ class Window(QMainWindow):
         options = self.options()
         options.limit = 0
         worker = Worker(Scanner(options), [subnet])
+        if self.closing:
+            worker.scanner.stop.set()
         self.source_worker = worker
         worker.finished.connect(self.source_scan_finished)
         return worker
@@ -771,7 +784,7 @@ class Window(QMainWindow):
         self.launch(networks, self.options(), quick='first')
 
     def launch(self, networks, options=None, quick='', *, socks5=False):
-        if (self.worker and self.worker.isRunning()) or self.task_running():
+        if self.closing or self.worker is not None or self.task_running():
             return
         self.scan_mode.setCurrentIndex(int(socks5))
         if not networks:
@@ -866,6 +879,8 @@ class Window(QMainWindow):
 
     def update_progress(self, done, total, network):
         self.progress.setValue(round(done / total * 100) if total else 0)
+        if self.closing or self.worker.scanner.stop.is_set():
+            return
         mode = 'Пауза' if self.worker.scanner.paused.is_set() else 'Проверка'
         self.state.setText(f'{mode}: {network} • {done:,} / {total:,} адресов')
 
@@ -873,16 +888,19 @@ class Window(QMainWindow):
         self.last_summary = message
 
     def finished(self):
+        worker = self.worker
+        self.worker = None
+        worker.deleteLater()
+        if self.closing:
+            return
         self.config.setEnabled(True); self.params.setEnabled(True)
         self.scan_mode.setEnabled(True)
         self.start.setText('Начать поиск')
         self.start.setEnabled(True); self.clear_action.setEnabled(True)
         self.classic.setEnabled(True); self.find_first.setEnabled(True); self.speed.setEnabled(True)
-        if isinstance(self.worker, InventoryWorker):
+        if isinstance(worker, InventoryWorker):
             model = self.inventory_results.model
             self.state.setText(f'{self.last_summary} · проверено TCP-портов: {sum(model.counts.values())}  {model.progress_text()}')
-            self.worker.deleteLater()
-            self.worker = None
             self.refresh_scan_controls()
             return
         if self.quick:
@@ -903,12 +921,16 @@ class Window(QMainWindow):
         self.change_page(self.nav.currentRow())
 
     def toggle_scan(self):
-        if self.worker and self.worker.isRunning():
+        if self.closing:
+            return
+        if self.worker is not None:
             self.stop_scan()
         else:
             self.start_scan()
 
     def stop_scan(self):
+        if self.worker is None:
+            return
         self.worker.scanner.stop.set(); self.state.setText('Остановка • ожидаем завершения текущих запросов…')
         self.start.setText('Остановка…')
         self.start.setEnabled(False)
@@ -934,7 +956,7 @@ class Window(QMainWindow):
             self.state.setText('Результаты доступны в окне, но не удалось сохранить историю.')
 
     def clear_results(self):
-        if self.task_running() or (self.worker and self.worker.isRunning()): return
+        if self.closing or self.task_running() or self.worker is not None: return
         if self.scan_mode.currentIndex() == 2:
             self.inventory_results.model.clear()
             self.state.clear()
@@ -943,37 +965,49 @@ class Window(QMainWindow):
         self.refresh_queue(); self.empty.show(); self.persist_results()
         self.state.setText('Сохранённые результаты очищены')
 
-    def closeEvent(self, event):
+    def background_work_pending(self):
         live = self.connection_panel.live
-        if live.busy or live.status_pending:
-            live.again = False
+        return (self.worker is not None or self.source_worker is not None or
+                self.task is not None or live.busy or live.status_pending)
+
+    def close_when_idle(self):
+        if not self.background_work_pending():
+            self.close_timer.stop()
+            self.close()
+
+    def closeEvent(self, event):
+        if not self.closing:
+            self.closing = True
+            self.pending_page = None
+            self.centralWidget().setEnabled(False)
+            live = self.connection_panel.live
             live.timer.stop()
             live.status_timer.stop()
+            live.again = False
+            live.status_epoch += 1
             live.stop.set()
-            self.state.setText('Завершаем проверку подключения…')
-            QTimer.singleShot(200, self.close)
+            live.hide()
+            self.routes.timer.stop()
+            for dialog in self.findChildren(SourceDialog):
+                if dialog.isVisible():
+                    dialog.reject()
+            for worker in (self.worker, self.source_worker):
+                if worker is not None:
+                    worker.scanner.stop.set()
+        if self.background_work_pending():
+            self.state.setText('Завершаем проверки…')
+            if not self.close_timer.isActive():
+                self.close_timer.start()
             event.ignore()
             return
-        if self.source_worker and self.source_worker.isRunning():
-            self.source_worker.scanner.stop.set()
-            self.source_worker.finished.connect(self.close)
-            event.ignore()
-            return
-        if self.worker and self.worker.isRunning():
-            self.stop_scan(); event.ignore()
-            self.state.setText('Останавливаем поиск. Закройте окно после завершения проверок.')
-        else:
-            if self.task_running():
-                self.state.setText('Дождитесь завершения текущей операции.')
-                event.ignore()
-                return
-            self.persist_results()
-            self.routes.save()
-            self.routes.key.clear()
-            self.password.clear()
-            self.socks5_password.clear()
-            self.save()
-            event.accept()
+        self.close_timer.stop()
+        self.persist_results()
+        self.routes.save()
+        self.routes.key.clear()
+        self.password.clear()
+        self.socks5_password.clear()
+        self.save()
+        event.accept()
 
 def main():
     app = QApplication(sys.argv)

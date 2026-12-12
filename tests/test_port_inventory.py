@@ -82,3 +82,10 @@ def test_result_limit_precedes_tcp_connections(monkeypatch):
     monkeypatch.setattr(inventory, 'MAX_RESULTS', 5)
     with pytest.raises(ValueError, match='таблице'):
         inventory.PortInventory().run(['192.0.2.1/32'], lambda batch: pytest.fail(), lambda *args: pytest.fail())
+
+
+def test_inventory_concurrency_settings():
+    assert inventory.PortInventory().concurrency == 500
+    assert inventory.PortInventory(concurrency=2000).concurrency == 2000
+    with pytest.raises(ValueError):
+        inventory.PortInventory(concurrency=2001)

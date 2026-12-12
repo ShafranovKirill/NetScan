@@ -233,6 +233,77 @@ def test_one_scan_button_stops_and_restarts(window, monkeypatch):
         assert window.start.text() == 'Начать поиск'
 
 
+def wait_for_closed_window(window):
+    import time
+    from PySide6.QtTest import QTest
+
+    deadline = time.monotonic() + 2
+    while window.isVisible() and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert not window.isVisible()
+
+
+def test_first_close_cancels_scan_and_closes_after_last_task(window, monkeypatch):
+    from threading import Event
+
+    entered = Event()
+    release_task = Event()
+    task_results = []
+    def probe(ip, subnet, options, stop):
+        entered.set()
+        stop.wait(timeout=2)
+
+    monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
+    monkeypatch.setattr('netscan.core.test_proxy', probe)
+    window.settings.setValue('primary_network', '192.0.2.1/32')
+    window.nav.setCurrentRow(ui.SCAN)
+    window.show()
+    window.start.click()
+    assert entered.wait(1)
+    assert window.run_task(lambda: release_task.wait(2), task_results.append, task_results.append)
+    try:
+        assert not window.close()
+        assert window.worker.scanner.stop.is_set()
+        assert window.worker.wait(1000)
+        APP.processEvents()
+        assert window.isVisible()
+        assert not window.run_task(lambda: None, task_results.append, task_results.append)
+        window.toggle_scan()
+        assert window.worker is None
+    finally:
+        release_task.set()
+    wait_for_closed_window(window)
+    assert window.task is None and not task_results
+
+
+def test_close_drains_source_and_live_status_together(window, monkeypatch):
+    from threading import Event
+
+    entered = Event()
+    def probe(ip, subnet, options, stop):
+        entered.set()
+        stop.wait(timeout=2)
+
+    monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
+    monkeypatch.setattr('netscan.core.test_proxy', probe)
+    window.nav.setCurrentRow(ui.SCAN)
+    window.show()
+    worker = window.source_scan_worker('192.0.2.1/32')
+    worker.start()
+    assert entered.wait(1)
+    live = window.connection_panel.live
+    live.status_pending = True
+    assert not window.close()
+    assert worker.scanner.stop.is_set() and live.stop.is_set()
+    assert not live.timer.isActive() and not live.status_timer.isActive()
+    assert worker.wait(1000)
+    APP.processEvents()
+    assert window.isVisible()
+    live.status_pending = False
+    wait_for_closed_window(window)
+    assert window.source_worker is None
+
+
 def test_home_quick_actions_use_fixed_proxy_and_priority(window, monkeypatch):
     calls = []
     monkeypatch.setattr(window, 'launch', lambda *args, **kwargs: calls.append((args, kwargs)))

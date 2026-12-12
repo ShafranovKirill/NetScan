@@ -11,6 +11,8 @@ from itertools import product
 
 from netscan.core import MAX_HOSTS
 
+DEFAULT_CONCURRENCY = 500
+MAX_CONCURRENCY = 2000
 MAX_RESULTS = 1_000_000  # The results table retains one row per endpoint in memory.
 DEFAULT_PORTS = (1111, 2121, 7777, 3128, 1080, 8080)
 
@@ -60,16 +62,18 @@ async def _connect(ip, port, timeout):
     except ConnectionRefusedError:
         return 'closed'
     except OSError as exc:
+        if exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOBUFS):
+            raise ValueError('Исчерпаны ресурсы для соединений. Уменьшите параллельность в параметрах.') from exc
         if exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
             return 'unreachable'
         return 'error'
 
 
 class PortInventory:
-    def __init__(self, ports=DEFAULT_PORTS, concurrency=500, timeout=1.0):
+    def __init__(self, ports=DEFAULT_PORTS, concurrency=DEFAULT_CONCURRENCY, timeout=1.0):
         self.ports = _ports(ports)
-        if type(concurrency) is not int or not 1 <= concurrency <= 500:
-            raise ValueError('Допустимо от 1 до 500 одновременных проверок.')
+        if type(concurrency) is not int or not 1 <= concurrency <= MAX_CONCURRENCY:
+            raise ValueError(f'Допустимо от 1 до {MAX_CONCURRENCY} одновременных проверок.')
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('Таймаут должен быть положительным.')
         self.concurrency = concurrency

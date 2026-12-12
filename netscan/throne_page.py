@@ -86,18 +86,23 @@ class ThronePage(QWidget):
         layout.addStretch()
 
     def startup(self):
+        if getattr(self.window, 'closing', False):
+            return
         if self.window.task_running():
             QTimer.singleShot(200, self.startup)
             return
         self.checking_startup = True
         port_field = getattr(self.window.routes, 'api_port', None)
-        if port_field and not api_listening(port_field.value()) and launch_throne():
-            self.status.setText('Запускаем Throne…')
-            self.wait_for_api(port_field.value(), time.monotonic() + 8)
+        if port_field and not api_listening(port_field.value()):
+            self.checking_startup = False
+            self.status.setText('Сканирование через текущее сетевое подключение.')
+            self.set_offline(True)
             return
         self.window.routes.refresh()
 
     def wait_for_api(self, port, deadline):
+        if getattr(self.window, 'closing', False) or not self.dialog:
+            return
         if api_listening(port) or time.monotonic() >= deadline:
             self.window.routes.refresh()
         else:
@@ -136,6 +141,14 @@ class ThronePage(QWidget):
         dialog.finished.connect(self.finished)
         dialog.open()
 
+    def request_connection(self):
+        self.open_connection()
+        port = self.window.routes.api_port.value()
+        if not api_listening(port) and launch_throne():
+            self.dialog_status.setText('Запускаем Throne…')
+            self.wait_for_api(port, time.monotonic() + 8)
+
+
     def paste(self):
         self.window.routes.paste_api()
         self.dialog_status.setText(self.window.routes.api_state.text())
@@ -161,6 +174,8 @@ class ThronePage(QWidget):
             w.nav.setCurrentRow(0)
 
     def connection_changed(self, connected, message):
+        if getattr(self.window, 'closing', False):
+            return
         self.status.setText(message)
         initial = self.checking_startup
         self.checking_startup = False

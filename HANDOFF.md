@@ -138,3 +138,7 @@ The application uses the system's existing route to each proxy. On a host where 
 The Scan page has three navigation items and a single start/stop control. Scan settings are grouped under Parameters. All ports uses selected subnet rows, with the primary network or configured queue as fallback. It records per-port TCP outcomes in memory and defaults to 500 concurrent connections and a one-second connect timeout. The HTTP and SOCKS5 modes retain their existing internet checks.
 
 For a manually selected open endpoint, port 1080 uses SOCKS5 and every other port uses HTTP CONNECT. Two verified HTTPS responses confirm internet access. The inventory never schedules these proxy requests automatically.
+
+## 2026-12-10 · Standalone LAN scanning and shutdown
+
+When the local Throne API is offline, startup opens the Scan page. Connecting to Throne is an explicit action. Probes follow the OS route to the destination and work on a LAN-only computer. TCP inventory supports 1–2000 concurrent connections with a default of 500 and a one-second connect timeout. Stopping an HTTP/SOCKS5 scan interrupts in-flight sockets. Closing the window schedules a single shutdown that completes after outstanding work ends.
