@@ -26,11 +26,14 @@ class RoutesPage(QWidget):
         self.enabled = False
         self.checked_keyring = False
         self.selected_services = self.settings.value('throne/services', list(SERVICE_DOMAINS), type=list)
-        if not self.settings.contains('throne/services_version'):
-            if set(self.selected_services) == set(SERVICE_DOMAINS) - {'CTF Cup'}:
-                self.selected_services.append('CTF Cup')
+        services_version = self.settings.value('throne/services_version', 1, type=int)
+        if services_version < 3:
+            previous_defaults = set(SERVICE_DOMAINS) - {'RUTUBE'}
+            selected = set(self.selected_services)
+            if selected == previous_defaults or (services_version < 2 and selected == previous_defaults - {'CTF Cup'}):
+                self.selected_services = list(SERVICE_DOMAINS)
                 self.settings.setValue('throne/services', self.selected_services)
-            self.settings.setValue('throne/services_version', 2)
+            self.settings.setValue('throne/services_version', 3)
         try:
             self.overrides = json.loads(self.settings.value('throne/overrides', '{}'))
         except (ValueError, TypeError):

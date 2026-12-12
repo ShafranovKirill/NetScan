@@ -16,6 +16,7 @@ SERVICE_DOMAINS = {
     'CTF Cup': ('ctfcup.online',),
     'Яндекс': ('yandex.ru', 'ya.ru', 'yastatic.net'),
     'VK и VK Видео': ('vk.com', 'vk.ru', 'vkvideo.ru', 'vkuser.net', 'userapi.com'),
+    'RUTUBE': ('rutube.ru',),
     'Одноклассники': ('ok.ru',),
     'Почта Mail': ('mail.ru',),
     'Ozon': ('ozon.ru', 'ozone.ru'),
