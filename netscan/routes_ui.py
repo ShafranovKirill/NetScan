@@ -13,8 +13,8 @@ from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox
 from netscan.appearance import ChoiceBox as QComboBox
 from netscan.source_ui import CLASSIC
 from netscan import mobile_lists
-from netscan.preferences import load_throne_key, save_throne_key
-from netscan.throne import SERVICE_DOMAINS, ROUTE, Throne, ThroneError, normalize_domain
+from netscan.preferences import THRONE_VAULT_WAIT, load_throne_key, save_throne_key
+from netscan.throne import SERVICE_DOMAINS, ROUTE, THRONE_KEY_REQUIRED, THRONE_KEY_REJECTED, Throne, ThroneError, normalize_domain
 
 
 class RoutesPage(QWidget):
@@ -24,7 +24,7 @@ class RoutesPage(QWidget):
         self.settings = window.settings
         self.connected = False
         self.enabled = False
-        self.checked_keyring = False
+        self.waiting_for_vault = False
         self.selected_services = self.settings.value('throne/services', list(SERVICE_DOMAINS), type=list)
         services_version = self.settings.value('throne/services_version', 1, type=int)
         if services_version < 3:
@@ -202,11 +202,6 @@ class RoutesPage(QWidget):
         self.api_state.setText('Ключ сохранён в системном хранилище паролей.')
 
     def client_options(self):
-        if not self.checked_keyring:
-            self.checked_keyring = True
-            if (not self.key.text() and os.environ.get('NETSCAN_NO_CREDENTIALS') != '1'
-                    and not (os.environ.get('THRONE_KEY') or os.environ.get('THRONE_KEY_FILE'))):
-                self.key.setText(load_throne_key())
         self.save()
         return f'127.0.0.1:{self.api_port.value()}', self.key.text().strip()
 
@@ -345,33 +340,44 @@ class RoutesPage(QWidget):
         self.window.state.setText(message)
 
     def poll(self):
-        if self.connected and self.isVisible():
+        if self.waiting_for_vault or (self.connected and self.isVisible()):
             self.refresh()
 
     def refresh(self, *, remember_key=False):
         if self.window.task_running():
             return
-        options = self.client_options()
+        address, entered_key = self.client_options()
+        restore = (not entered_key and os.environ.get('NETSCAN_NO_CREDENTIALS') != '1'
+                   and not (os.environ.get('THRONE_KEY') or os.environ.get('THRONE_KEY_FILE')))
 
         def run():
-            client = Throne(*options)
-            return client.snapshot(route_details=True), client.profiles()
+            try:
+                key = load_throne_key() if restore else entered_key
+            except RuntimeError as exc:
+                raise ThroneError(THRONE_VAULT_WAIT) from exc
+            client = Throne(address, key)
+            return (client.snapshot(route_details=True), client.profiles()), key
 
         def received(value):
-            self.snapshot_received(value)
-            if remember_key:
+            snapshot, key = value
+            self.waiting_for_vault = False
+            if restore and key and not self.key.text():
+                self.key.setText(key)
+            self.snapshot_received(snapshot)
+            if remember_key and key:
                 try:
-                    save_throne_key(options[1])
+                    save_throne_key(key)
                 except RuntimeError as exc:
                     self.api_state.setText(f'{self.api_state.text()}. {exc}')
                 else:
                     self.api_state.setText(f'{self.api_state.text()}. Ключ сохранён.')
 
         def unavailable(message):
+            self.waiting_for_vault = message == THRONE_VAULT_WAIT
             self.failed(message)
             page = getattr(self.window, 'throne_page', None)
             if page:
-                page.connection_changed(False, message)
+                page.connection_changed(False, message, needs_key=message in (THRONE_KEY_REQUIRED, THRONE_KEY_REJECTED))
         self.window.run_task(run, received, unavailable)
 
     def activate(self):

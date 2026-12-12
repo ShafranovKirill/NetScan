@@ -24,6 +24,8 @@ def test_quiet_startup_then_scan_only_and_reconnect():
     page.connection_changed(True, 'OK')
     assert page.dialog is None
     page.connection_changed(False, 'Нет связи')
+    assert page.dialog is None
+    page.connection_changed(False, 'Нужен ключ', needs_key=True)
     assert page.dialog.isVisible()
     page.dialog.reject()
     assert page.offline and window.nav.currentRow() == 1
@@ -55,6 +57,7 @@ def test_startup_uses_scan_only_until_user_requests_throne(monkeypatch):
     assert page.offline and window.nav.currentRow() == 1
     assert calls == [] and page.dialog is None
     page.request_connection()
-    assert calls == ['launch', 'refresh']
-    page.dialog.reject()
+    assert calls == ['launch', 'refresh'] and page.dialog is None
+    page.connection_changed(True, 'OK')
+    assert not page.offline
     window.close()

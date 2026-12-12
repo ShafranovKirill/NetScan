@@ -345,7 +345,7 @@ def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
     saved = []
     monkeypatch.setattr('netscan.routes_ui.save_throne_key', saved.append)
     monkeypatch.setattr(window, 'task_running', lambda: False)
-    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done((({'version': 'test'}, []), [])))
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(((({'version': 'test'}, []), []), 'synthetic-key')))
     APP.clipboard().setText("export THRONE_ADDR='127.0.0.1:19095'\nexport THRONE_KEY='synthetic-key'")
     window.routes.paste_api()
     assert window.routes.client_options() == ('127.0.0.1:19095', 'synthetic-key')
@@ -523,3 +523,49 @@ def test_manual_internet_check_tracks_source_row_and_live_filter(window, monkeyp
     view.model.append([PortResult('192.0.2.3', 7777, 'open')])
     failed('Ошибка запроса')
     assert view.proxy.index(0, 2).data() == 'Не проверен'
+
+
+def test_throne_key_recovered_when_vault_unlocks(window, monkeypatch):
+    from netscan import routes_ui
+
+    monkeypatch.delenv('NETSCAN_NO_CREDENTIALS', raising=False)
+    monkeypatch.delenv('THRONE_KEY', raising=False)
+    monkeypatch.delenv('THRONE_KEY_FILE', raising=False)
+    attempts = iter((False, True))
+    authenticated = []
+
+    def read_key():
+        if not next(attempts):
+            raise RuntimeError(routes_ui.THRONE_VAULT_WAIT)
+        return 'synthetic-key'
+
+    class FakeThrone:
+        def __init__(self, address, key):
+            authenticated.append(key)
+
+        def snapshot(self, *, route_details):
+            return {'version': 'test'}, []
+
+        def profiles(self):
+            return []
+
+    def run_task(work, done, failed):
+        try:
+            result = work()
+        except routes_ui.ThroneError as exc:
+            failed(str(exc))
+        else:
+            done(result)
+
+    monkeypatch.setattr(routes_ui, 'load_throne_key', read_key)
+    monkeypatch.setattr(routes_ui, 'Throne', FakeThrone)
+    monkeypatch.setattr(window, 'run_task', run_task)
+    window.routes.refresh()
+    assert window.routes.waiting_for_vault and window.throne_page.dialog is None
+    assert authenticated == []
+
+    window.routes.poll()
+    assert window.routes.connected and not window.routes.waiting_for_vault
+    assert window.routes.client_options()[1] == 'synthetic-key'
+    assert authenticated == ['synthetic-key']
+    assert 'synthetic-key' not in open(window.settings.fileName(), encoding='utf-8').read()

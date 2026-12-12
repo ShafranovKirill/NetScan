@@ -31,6 +31,10 @@ BASE_FIELDS = ('default_outbound', 'custom_dns', 'dns', 'endpoints', 'inner_hop_
 LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 
 
+THRONE_KEY_REQUIRED = "Вставьте ключ из настроек интеграции Throne API."
+THRONE_KEY_REJECTED = "Throne не принял ключ API. Вставьте актуальный ключ."
+
+
 class ThroneError(RuntimeError):
     pass
 
@@ -108,7 +112,7 @@ class Throne:
             self.environment.pop('THRONE_KEY_FILE', None)
         elif not (self.environment.get('THRONE_KEY') or self.environment.get('THRONE_KEY_FILE')):
             if not file.is_file():
-                raise ThroneError('Throne найден. Включите Throne API в настройках интеграции и вставьте ключ.')
+                raise ThroneError(THRONE_KEY_REQUIRED)
             self.environment['THRONE_KEY_FILE'] = str(file)
 
     @property
@@ -125,6 +129,10 @@ class Throne:
         except (OSError, subprocess.TimeoutExpired):
             raise ThroneError('Throne API не ответил. Проверьте запуск Throne и настройки API.') from None
         if result.returncode:
+            error = result.stderr.lower()
+            if any(hint in error for hint in ('does not hold a valid key', 'the key is probably wrong',
+                                              '401 unauthorized', '403 forbidden')):
+                raise ThroneError(THRONE_KEY_REJECTED)
             if any(word in result.stderr.lower() for word in ('refused', 'dial tcp', 'connectex')):
                 raise ThroneError('Локальный API недоступен. Проверьте адрес и включение API в Throne.')
             raise ThroneError('Throne отклонил запрос. Проверьте ключ, закрытие редактора маршрутов и доступность профилей.')

@@ -142,3 +142,7 @@ For a manually selected open endpoint, port 1080 uses SOCKS5 and every other por
 ## 2026-12-10 · Standalone LAN scanning and shutdown
 
 When the local Throne API is offline, startup opens the Scan page. Connecting to Throne is an explicit action. Probes follow the OS route to the destination and work on a LAN-only computer. TCP inventory supports 1–2000 concurrent connections with a default of 500 and a one-second connect timeout. Stopping an HTTP/SOCKS5 scan interrupts in-flight sockets. Closing the window schedules a single shutdown that completes after outstanding work ends.
+
+## 2026-12-12 · Throne key recovery
+
+NetScan reads the saved Throne API key in the background. A locked or unavailable system vault triggers a retry without the paste dialog, and the key stays in the OS vault. An explicit connection to an already-running Throne checks the stored key before asking for a replacement.

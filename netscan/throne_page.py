@@ -101,7 +101,7 @@ class ThronePage(QWidget):
         self.window.routes.refresh()
 
     def wait_for_api(self, port, deadline):
-        if getattr(self.window, 'closing', False) or not self.dialog:
+        if getattr(self.window, 'closing', False):
             return
         if api_listening(port) or time.monotonic() >= deadline:
             self.window.routes.refresh()
@@ -142,12 +142,14 @@ class ThronePage(QWidget):
         dialog.open()
 
     def request_connection(self):
-        self.open_connection()
         port = self.window.routes.api_port.value()
-        if not api_listening(port) and launch_throne():
-            self.dialog_status.setText('Запускаем Throne…')
+        if api_listening(port):
+            self.window.routes.refresh()
+        elif launch_throne():
+            self.status.setText('Запускаем Throne…')
             self.wait_for_api(port, time.monotonic() + 8)
-
+        else:
+            self.window.routes.refresh()
 
     def paste(self):
         self.window.routes.paste_api()
@@ -173,20 +175,23 @@ class ThronePage(QWidget):
         elif w.nav.currentRow() == 1:
             w.nav.setCurrentRow(0)
 
-    def connection_changed(self, connected, message):
+    def connection_changed(self, connected, message, *, needs_key=False):
         if getattr(self.window, 'closing', False):
             return
         self.status.setText(message)
         initial = self.checking_startup
-        self.checking_startup = False
+        if connected or needs_key:
+            self.checking_startup = False
         if connected and initial and self.window.nav.currentRow() == 0:
             self.window.pending_page = 0
-        if not connected and not self.dialog and (initial or not self.offline):
+        if not connected and needs_key and not self.dialog:
             self.open_connection()
         if self.dialog:
             self.dialog_status.setText(message)
             if connected:
                 self.dialog.accept()
+        elif connected and self.offline:
+            self.set_offline(False)
 
     def preview_reset(self):
         w = self.window
