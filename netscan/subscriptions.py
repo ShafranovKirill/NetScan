@@ -192,13 +192,9 @@ class SubscriptionsPage(QWidget):
         buttons.addWidget(self.nodes_button)
         self.chain_button = window.button('Проверить для цепочки', self.choose_chain)
         buttons.addWidget(self.chain_button)
-        self.update_button = window.button('Обновить подписку', self.update_selected)
-        self.update_button.setToolTip('Скачать через академический прокси')
-        buttons.addWidget(self.update_button)
         buttons.addStretch()
         more = PushButton('Ещё')
         menu = QMenu(more)
-        self.native_action = menu.addAction('Обновить средствами Throne', self.update_native)
         self.delete_button = menu.addAction('Удалить подписку', self.delete_selected)
         more.setMenu(menu)
         buttons.addWidget(more)
@@ -215,9 +211,7 @@ class SubscriptionsPage(QWidget):
         self.chain_button.setEnabled(selected)
         self.nodes_button.setEnabled(selected)
         subscription = selected and bool(self.table.item(self.table.currentRow(), 0).data(Qt.ItemDataRole.UserRole + 1))
-        self.update_button.setEnabled(subscription)
         self.delete_button.setEnabled(subscription)
-        self.native_action.setEnabled(subscription)
 
     def perform(self, operation=None):
         options = self.window.routes.client_options()
@@ -306,35 +300,6 @@ class SubscriptionsPage(QWidget):
             return
         if not self.window.task_running():
             show_chain_dialog(self.window, item.data(Qt.ItemDataRole.UserRole), self, direct=True)
-
-    def update_selected(self):
-        item = self.table.item(self.table.currentRow(), 0)
-        if item:
-            group_id = item.data(Qt.ItemDataRole.UserRole)
-
-            title = item.text()
-            credentials = self.window.username.text(), self.window.password.text()
-
-            def update(client):
-                message = AcademicFeeds(client).refresh(title, group_id, None, credentials)
-                if message is not None:
-                    return message
-                raise ThroneError('Группа добавлена в Throne напрямую. Для обновлений через академический прокси добавьте её ссылку в NetScan с новым названием.')
-
-            self.perform(update)
-
-    def update_native(self):
-        item = self.table.item(self.table.currentRow(), 0)
-        if item:
-            group_id = item.data(Qt.ItemDataRole.UserRole)
-
-            def update(client):
-                result = client.request('POST', f'groups/{group_id}/update', {'wait': True, 'timeout': 5})
-                if (result.get('update') or {}).get('ok'):
-                    return 'Подписка обновлена.'
-                return 'Проверьте результат обновления в Throne.'
-
-            self.perform(update)
 
     def delete_selected(self):
         item = self.table.item(self.table.currentRow(), 0)

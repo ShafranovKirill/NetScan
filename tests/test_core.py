@@ -175,3 +175,121 @@ def test_speed_uses_the_selected_proxy_and_limits_download(monkeypatch):
     assert proxies[0] == 'http://192.0.2.10:8111'
     assert proxies[1].auth == ('demo', 'test')
     assert rate == 20
+
+
+@pytest.mark.parametrize('port, scheme', [(1080, 'socks5'), (3128, 'http'), (7777, 'http'), (1081, 'http')])
+def test_selected_endpoint_uses_one_protocol(monkeypatch, port, scheme):
+    make_client = httpx.Client
+    seen = []
+
+    def respond(request):
+        seen.append(request.url.host)
+        assert request.url.scheme == 'https'
+        if request.url.host == 'www.google.com':
+            return httpx.Response(204)
+        return httpx.Response(200, text='Example Domain')
+
+    def client(**kwargs):
+        assert kwargs['proxy'] == f'{scheme}://192.0.2.1:{port}'
+        assert kwargs['trust_env'] is False
+        assert kwargs.get('verify', True) is True
+        return make_client(transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(core.httpx, 'Client', client)
+    assert core.check_selected_proxy('192.0.2.1', port).working
+    assert seen == ['www.google.com', 'example.com']
+
+
+def test_selected_proxy_requires_authentication(monkeypatch):
+    def rejected(request):
+        raise httpx.ProxyError('407 Proxy Authentication Required')
+
+    mock_clients(monkeypatch, rejected)
+    result = core.check_selected_proxy('192.0.2.1', 8080)
+    assert not result.working
+    assert result.auth == 'Требуется'
+
+
+@pytest.mark.parametrize('socks5', [False, True])
+def test_stop_and_restart_while_proxy_is_silent(monkeypatch, socks5):
+    import socketserver
+
+    received = threading.Event()
+    disconnected = threading.Event()
+
+    class Silent(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(3)
+            if self.request.recv(4096):
+                received.set()
+                if not self.request.recv(4096):
+                    disconnected.set()
+
+    with socketserver.ThreadingTCPServer(('127.0.0.1', 0), Silent) as server:
+        port = server.server_address[1]
+        monkeypatch.setattr(core, 'SOCKS5_PORT', port)
+        serving = threading.Thread(target=server.serve_forever)
+        serving.start()
+        try:
+            for _ in range(2):
+                received.clear()
+                disconnected.clear()
+                scan = core.Scanner(core.Options(port=port, request_timeout=15), socks5=socks5)
+                summary, results = [], []
+                thread = threading.Thread(target=lambda: summary.append(scan.run(
+                    ['127.0.0.1/32'], results.append, lambda *args: None)))
+                thread.start()
+                try:
+                    assert received.wait(2)
+                finally:
+                    scan.stop.set()
+                    thread.join(1)
+                assert not thread.is_alive()
+                assert disconnected.wait(1)
+                assert summary == ['Остановлено']
+                assert not results
+        finally:
+            server.shutdown()
+            serving.join()
+
+
+def test_stop_interrupts_proxy_tls_handshake():
+    import socketserver
+
+    tls_started = threading.Event()
+    cancelled = threading.Event()
+
+    class Tunnel(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(3)
+            request_line = self.rfile.readline()
+            if not request_line:
+                return
+            while self.rfile.readline() not in (b'\r\n', b''):
+                pass
+            if request_line.startswith(b'GET '):
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+            elif request_line.startswith(b'CONNECT '):
+                self.wfile.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                if self.rfile.read(1) == b'\x16':
+                    tls_started.set()
+                    self.rfile.read()
+                    cancelled.set()
+
+    with socketserver.ThreadingTCPServer(('127.0.0.1', 0), Tunnel) as server:
+        serving = threading.Thread(target=server.serve_forever)
+        serving.start()
+        scan = core.Scanner(core.Options(port=server.server_address[1], request_timeout=15))
+        summary = []
+        worker = threading.Thread(target=lambda: summary.append(scan.run(
+            ['127.0.0.1/32'], lambda result: None, lambda *args: None)))
+        try:
+            worker.start()
+            assert tls_started.wait(2)
+        finally:
+            scan.stop.set()
+            worker.join(1)
+            server.shutdown()
+            serving.join()
+        assert cancelled.is_set()
+        assert summary == ['Остановлено']

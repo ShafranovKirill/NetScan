@@ -132,3 +132,21 @@ Verified with an isolated SOCKS5 tunnel and a local HTTPS server for both target
 The Scan page reuses the subnet queue, scan controls and results table for SOCKS5. The scan checks port 1080 with no credentials and reports endpoints that pass both HTTPS checks. Selected subnet rows set the scope. Without selected rows, the mode uses the primary subnet and the existing queue checkbox. Manual single-address checks can still use credentials. SOCKS5 results are held in memory for the session.
 
 The application uses the system's existing route to each proxy. On a host where a TUN device takes precedence over the Ethernet network, a diagnostic connection explicitly bound to Ethernet confirmed SOCKS5 internet access. Interface binding is outside the current app workflow. No system networking was changed.
+
+## 2026-12-10 · Scan controls and TCP port inventory
+
+The Scan page has three navigation items and a single start/stop control. Scan settings are grouped under Parameters. All ports uses selected subnet rows, with the primary network or configured queue as fallback. It records per-port TCP outcomes in memory and defaults to 500 concurrent connections and a one-second connect timeout. The HTTP and SOCKS5 modes retain their existing internet checks.
+
+For a manually selected open endpoint, port 1080 uses SOCKS5 and every other port uses HTTP CONNECT. Two verified HTTPS responses confirm internet access. The inventory never schedules these proxy requests automatically.
+
+## 2026-12-10 · Standalone LAN scanning and shutdown
+
+When the local Throne API is offline, startup opens the Scan page. Connecting to Throne is an explicit action. Probes follow the OS route to the destination and work on a LAN-only computer. TCP inventory supports 1–2000 concurrent connections with a default of 500 and a one-second connect timeout. Stopping an HTTP/SOCKS5 scan interrupts in-flight sockets. Closing the window schedules a single shutdown that completes after outstanding work ends.
+
+## 2026-12-12 · Throne key recovery
+
+NetScan reads the saved Throne API key in the background. A locked or unavailable system vault triggers a retry without the paste dialog, and the key stays in the OS vault. An explicit connection to an already-running Throne checks the stored key before asking for a replacement.
+
+## 2026-12-12 · Subscription list and saved VPN selection
+
+The subscription page refreshes its local list from Throne. The commands to download subscription updates were removed from the page. Home flushes the VPN selection to settings when selected. A successful profile listing that omits the saved profile marks the selection unavailable and preserves it for a later refresh.

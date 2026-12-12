@@ -86,18 +86,23 @@ class ThronePage(QWidget):
         layout.addStretch()
 
     def startup(self):
+        if getattr(self.window, 'closing', False):
+            return
         if self.window.task_running():
             QTimer.singleShot(200, self.startup)
             return
         self.checking_startup = True
         port_field = getattr(self.window.routes, 'api_port', None)
-        if port_field and not api_listening(port_field.value()) and launch_throne():
-            self.status.setText('Запускаем Throne…')
-            self.wait_for_api(port_field.value(), time.monotonic() + 8)
+        if port_field and not api_listening(port_field.value()):
+            self.checking_startup = False
+            self.status.setText('Сканирование через текущее сетевое подключение.')
+            self.set_offline(True)
             return
         self.window.routes.refresh()
 
     def wait_for_api(self, port, deadline):
+        if getattr(self.window, 'closing', False):
+            return
         if api_listening(port) or time.monotonic() >= deadline:
             self.window.routes.refresh()
         else:
@@ -136,6 +141,16 @@ class ThronePage(QWidget):
         dialog.finished.connect(self.finished)
         dialog.open()
 
+    def request_connection(self):
+        port = self.window.routes.api_port.value()
+        if api_listening(port):
+            self.window.routes.refresh()
+        elif launch_throne():
+            self.status.setText('Запускаем Throne…')
+            self.wait_for_api(port, time.monotonic() + 8)
+        else:
+            self.window.routes.refresh()
+
     def paste(self):
         self.window.routes.paste_api()
         self.dialog_status.setText(self.window.routes.api_state.text())
@@ -160,18 +175,23 @@ class ThronePage(QWidget):
         elif w.nav.currentRow() == 1:
             w.nav.setCurrentRow(0)
 
-    def connection_changed(self, connected, message):
+    def connection_changed(self, connected, message, *, needs_key=False):
+        if getattr(self.window, 'closing', False):
+            return
         self.status.setText(message)
         initial = self.checking_startup
-        self.checking_startup = False
+        if connected or needs_key:
+            self.checking_startup = False
         if connected and initial and self.window.nav.currentRow() == 0:
             self.window.pending_page = 0
-        if not connected and not self.dialog and (initial or not self.offline):
+        if not connected and needs_key and not self.dialog:
             self.open_connection()
         if self.dialog:
             self.dialog_status.setText(message)
             if connected:
                 self.dialog.accept()
+        elif connected and self.offline:
+            self.set_offline(False)
 
     def preview_reset(self):
         w = self.window

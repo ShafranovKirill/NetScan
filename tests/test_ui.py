@@ -62,7 +62,8 @@ def test_sidebar_and_default_scan(window, monkeypatch):
     window.nav.setCurrentRow(ui.SCAN)
     window.scan_tabs.setCurrentIndex(2)
     assert window.pages.currentIndex() == ui.SCAN
-    assert window.scan_tabs.tabText(2) == "Параметры"
+    assert window.scan_tabs.count() == 3
+    assert window.scan_navigation.currentItem().text() == 'Параметры'
     calls = []
     monkeypatch.setattr(window, "launch", calls.append)
     window.start_scan()
@@ -88,7 +89,9 @@ def test_socks5_mode_checks_one_address_without_recording_it(window, monkeypatch
     window.scan_mode.setCurrentIndex(1)
     assert not window.scan_tabs.isHidden()
     assert not window.start.isHidden()
-    window.scan_tabs.setCurrentIndex(window.socks5_check_tab)
+    window.scan_navigation.items['settings'].click()
+    assert window.scan_tabs.currentIndex() == 2
+    assert not window.socks5_panel.isHidden()
     window.socks5_address.setText('192.0.2.0/24')
     window.socks5_start.click()
     assert not calls
@@ -98,7 +101,7 @@ def test_socks5_mode_checks_one_address_without_recording_it(window, monkeypatch
     assert 'Тест пройден' in window.socks5_status.text()
     assert window.table.rowCount() == 0
     window.scan_mode.setCurrentIndex(0)
-    assert not window.scan_tabs.isTabVisible(window.socks5_check_tab)
+    assert window.socks5_panel.isHidden()
 
 
 def test_socks5_scans_selected_subnets_into_results(window, monkeypatch):
@@ -165,28 +168,6 @@ def add_working(window, address, auth='Не требуется'):
     window.add_result(Result(address, '192.168.1.0/24', 'Интернет проверен', google='OK', example='OK', auth=auth))
 
 
-def test_share_selected_working_and_encode_credentials(window):
-    add_working(window, '192.168.1.10:3128', auth='Принята')
-    add_working(window, '192.168.1.11:3128')
-    window.add_result(Result('192.168.1.12:3128', '192.168.1.0/24', 'Нужна авторизация'))
-    window.username.setText('test@user'); window.password.setText('test:pass')
-    window.table.selectRow(0)
-    window.copy_links()
-    text = APP.clipboard().text()
-    import base64,json
-    profile=json.loads(base64.urlsafe_b64decode(text.split('/',3)[3]))
-    assert profile['server']=='192.168.1.10' and profile['username']=='test@user' and profile['password']=='test:pass'
-    window.copy_links(native=False)
-    assert 'test%40user:test%3Apass@192.168.1.10:3128' in APP.clipboard().text()
-    window.include_credentials.setChecked(False); window.copy_links()
-    profile=json.loads(base64.urlsafe_b64decode(APP.clipboard().text().split('/',3)[3]))
-    assert 'username' not in profile and 'password' not in profile
-    assert profile['server']=='192.168.1.10'
-    window.table.selectRow(2)
-    APP.clipboard().setText('unchanged'); window.copy_links()
-    assert APP.clipboard().text() == 'unchanged'
-
-
 def test_copy_all_working_and_multi_selection(window):
     add_working(window, '192.168.1.10:3128')
     add_working(window, '192.168.1.11:3128')
@@ -195,25 +176,9 @@ def test_copy_all_working_and_multi_selection(window):
     assert APP.clipboard().text().splitlines() == ['192.168.1.10:3128', '192.168.1.11:3128']
     window.table.selectRow(0)
     window.table.selectionModel().select(window.table.model().index(1,0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-    window.copy_links()
+    window.copy_address()
     assert len(APP.clipboard().text().splitlines()) == 2
     assert '192.168.1.12' not in APP.clipboard().text()
-
-
-def test_links_file_and_csv_selected(window, monkeypatch, tmp_path):
-    add_working(window, '192.168.1.10:3128')
-    add_working(window, '192.168.1.11:3128')
-    window.table.selectRow(1)
-    target = tmp_path / 'links.txt'
-    monkeypatch.setattr(ui.QFileDialog, 'getSaveFileName', lambda *args: (str(target), ''))
-    window.export_links()
-    import base64,json
-    profile=json.loads(base64.urlsafe_b64decode(target.read_text().strip().split('/',3)[3]))
-    assert profile['server']=='192.168.1.11' and profile['server_port']==3128
-    target = tmp_path / 'table.csv'
-    window.export()
-    assert '192.168.1.11:3128' in target.read_text(encoding='utf-8-sig')
-    assert '192.168.1.10:3128' not in target.read_text(encoding='utf-8-sig')
 
 
 def test_saved_results_load_and_clear(tmp_path, monkeypatch):
@@ -243,30 +208,100 @@ def test_hidden_selection_falls_back_to_visible_working(window):
     assert APP.clipboard().text() == '192.168.1.10:3128'
 
 
-def test_bad_result_link_reports_status(window, monkeypatch):
-    add_working(window, '192.168.1.10:3128')
-    def invalid(*args, **kwargs): raise ValueError('bad saved address')
-    monkeypatch.setattr(ui, 'make_throne_links', invalid)
-    APP.clipboard().setText('unchanged')
-    window.copy_links()
-    assert APP.clipboard().text() == 'unchanged'
-    assert 'Перепроверьте' in window.state.text()
+def test_one_scan_button_stops_and_restarts(window, monkeypatch):
+    import threading
+
+    entered = threading.Event()
+    def probe(ip, subnet, options, stop):
+        entered.set()
+        stop.wait(timeout=2)
+        return None
+
+    monkeypatch.setattr('netscan.core.test_proxy', probe)
+    window.settings.setValue('primary_network', '192.0.2.1/32')
+    window.nav.setCurrentRow(ui.SCAN)
+    for _ in range(2):
+        entered.clear()
+        window.start.click()
+        assert entered.wait(1)
+        assert window.start.text() == 'Остановить'
+        window.start.click()
+        assert not window.start.isEnabled()
+        assert window.worker.wait(3000)
+        APP.processEvents()
+        assert window.start.isEnabled()
+        assert window.start.text() == 'Начать поиск'
 
 
-def test_client_export_menu(window):
-    add_working(window,'192.0.2.4:3128')
-    window.username.setText('test-user');window.password.setText('test-password')
-    called = []
-    window.import_to_throne = lambda: called.append(True)
-    window.share.click()
-    assert called == [True]
-    window.show_neko.setChecked(True)
-    nekoray = window.neko_copy
-    nekoray.trigger()
-    assert APP.clipboard().text() == 'http://test-user:test-password@192.0.2.4:3128'
-    window.include_credentials.setChecked(False)
-    nekoray.trigger()
-    assert APP.clipboard().text()=='http://192.0.2.4:3128'
+def wait_for_closed_window(window):
+    import time
+    from PySide6.QtTest import QTest
+
+    deadline = time.monotonic() + 2
+    while window.isVisible() and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert not window.isVisible()
+
+
+def test_first_close_cancels_scan_and_closes_after_last_task(window, monkeypatch):
+    from threading import Event
+
+    entered = Event()
+    release_task = Event()
+    task_results = []
+    def probe(ip, subnet, options, stop):
+        entered.set()
+        stop.wait(timeout=2)
+
+    monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
+    monkeypatch.setattr('netscan.core.test_proxy', probe)
+    window.settings.setValue('primary_network', '192.0.2.1/32')
+    window.nav.setCurrentRow(ui.SCAN)
+    window.show()
+    window.start.click()
+    assert entered.wait(1)
+    assert window.run_task(lambda: release_task.wait(2), task_results.append, task_results.append)
+    try:
+        assert not window.close()
+        assert window.worker.scanner.stop.is_set()
+        assert window.worker.wait(1000)
+        APP.processEvents()
+        assert window.isVisible()
+        assert not window.run_task(lambda: None, task_results.append, task_results.append)
+        window.toggle_scan()
+        assert window.worker is None
+    finally:
+        release_task.set()
+    wait_for_closed_window(window)
+    assert window.task is None and not task_results
+
+
+def test_close_drains_source_and_live_status_together(window, monkeypatch):
+    from threading import Event
+
+    entered = Event()
+    def probe(ip, subnet, options, stop):
+        entered.set()
+        stop.wait(timeout=2)
+
+    monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
+    monkeypatch.setattr('netscan.core.test_proxy', probe)
+    window.nav.setCurrentRow(ui.SCAN)
+    window.show()
+    worker = window.source_scan_worker('192.0.2.1/32')
+    worker.start()
+    assert entered.wait(1)
+    live = window.connection_panel.live
+    live.status_pending = True
+    assert not window.close()
+    assert worker.scanner.stop.is_set() and live.stop.is_set()
+    assert not live.timer.isActive() and not live.status_timer.isActive()
+    assert worker.wait(1000)
+    APP.processEvents()
+    assert window.isVisible()
+    live.status_pending = False
+    wait_for_closed_window(window)
+    assert window.source_worker is None
 
 
 def test_home_quick_actions_use_fixed_proxy_and_priority(window, monkeypatch):
@@ -310,7 +345,7 @@ def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
     saved = []
     monkeypatch.setattr('netscan.routes_ui.save_throne_key', saved.append)
     monkeypatch.setattr(window, 'task_running', lambda: False)
-    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done((({'version': 'test'}, []), [])))
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(((({'version': 'test'}, []), []), 'synthetic-key')))
     APP.clipboard().setText("export THRONE_ADDR='127.0.0.1:19095'\nexport THRONE_KEY='synthetic-key'")
     window.routes.paste_api()
     assert window.routes.client_options() == ('127.0.0.1:19095', 'synthetic-key')
@@ -322,14 +357,13 @@ def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
 def test_defaults_restore_advanced_preferences(window, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    window.show_neko.setChecked(True)
-    assert window.neko_copy.isVisible() and window.neko_file.isVisible()
+    window.only_working.setChecked(True)
     window.scan_all.setChecked(True)
     window.port.setValue(8111)
     window.routes.mobile.setChecked(True)
     monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
     window.reset_defaults()
-    assert not window.neko_copy.isVisible() and not window.neko_file.isVisible()
+    assert not window.only_working.isChecked()
     assert not window.scan_all.isChecked()
     assert window.port.value() == 3128 and window.routes.basic.isChecked()
     assert not window.routes.mobile.isChecked()
@@ -416,3 +450,164 @@ def test_global_route_displays_actual_fixed_exit_and_group_override(window):
     current['route'] = dict(id=9, name='Маршрут подписки')
     window.routes.snapshot_received(((current, [managed]), profiles))
     assert 'свой маршрут' in window.routes.status.text()
+
+
+def test_port_inventory_uses_selected_subnet_and_reports_tcp_state(window, monkeypatch):
+    attempted = []
+
+    async def probe(ip, port, timeout):
+        attempted.append((ip, port, timeout))
+        return 'open' if port == 1111 else 'timeout'
+
+    monkeypatch.setattr('netscan.port_inventory._connect', probe)
+    window.add_text('192.0.2.10\n192.0.2.11')
+    window.networks.item(1).setSelected(True)
+    window.nav.setCurrentRow(ui.SCAN)
+    window.scan_mode.setCurrentIndex(2)
+    assert window.inventory_options.parallel.value() == 500
+    window.inventory_options.ports.setText('1111, 7777')
+    window.start.click()
+    assert window.worker.wait(3000)
+    APP.processEvents()
+    assert sorted(attempted) == [('192.0.2.11', 1111, 1.), ('192.0.2.11', 7777, 1.)]
+    model = window.inventory_results.model
+    assert [row.status for row in model.rows] == ['open']
+    assert model.counts == {'open': 1, 'timeout': 1}
+    assert model.data(model.index(0, 2), 0) == 'Не проверен'
+    assert 'Таймаут: 1' in window.state.text()
+    assert window.start.text() == 'Начать поиск'
+    assert window.worker is None
+
+def test_manual_internet_check_tracks_source_row_and_live_filter(window, monkeypatch):
+    from netscan.port_inventory import PortResult
+
+    captured = []
+    calls = []
+
+    def probe(ip, port, **kwargs):
+        calls.append((ip, port, kwargs))
+        return Result(f'{ip}:{port}', '', 'SOCKS5', google='OK', example='OK')
+
+    monkeypatch.setattr(ui, 'check_selected_proxy', probe)
+    monkeypatch.setattr(window, 'run_task', lambda work, done, failed: captured.append((work, done, failed)))
+    window.scan_mode.setCurrentIndex(2)
+    view = window.inventory_results
+    view.model.append([PortResult('192.0.2.1', 7777, 'open'), PortResult('192.0.2.2', 1080, 'open')])
+    assert not calls and not view.check.isEnabled()
+    view.table.selectRow(1)
+    view.check.click()
+    assert len(captured) == 1 and not view.check.isEnabled()
+    assert view.model.data(view.model.index(1, 2), 0) == 'Проверяем…'
+    view.table.selectRow(0)
+    window.inventory_options.only_internet.setChecked(True)
+    assert window.settings.value('inventory/only_internet', type=bool)
+    assert view.proxy.rowCount() == 0
+    work, done, failed = captured.pop()
+    window.scan_mode.setCurrentIndex(0)
+    done(work())
+    window.scan_mode.setCurrentIndex(2)
+    assert calls == [('192.0.2.2', 1080, {'connect_timeout': 1.0})]
+    assert view.proxy.rowCount() == 1
+    assert view.proxy.index(0, 0).data() == '192.0.2.2'
+    assert view.proxy.index(0, 2).data() == 'Есть интернет'
+    window.inventory_options.only_internet.setChecked(False)
+    view.table.selectRow(0)
+    view.check.click()
+    work, done, failed = captured.pop()
+    done(Result('192.0.2.1:7777', '', 'Проверка', google='Таймаут'))
+    assert 'Таймаут' in view.proxy.index(0, 3).data()
+    view.table.selectRow(0)
+    view.check.click()
+    work, done, failed = captured.pop()
+    view.model.clear()
+    view.model.append([PortResult('192.0.2.3', 7777, 'open')])
+    failed('Ошибка запроса')
+    assert view.proxy.index(0, 2).data() == 'Не проверен'
+
+
+def test_throne_key_recovered_when_vault_unlocks(window, monkeypatch):
+    from netscan import routes_ui
+
+    monkeypatch.delenv('NETSCAN_NO_CREDENTIALS', raising=False)
+    monkeypatch.delenv('THRONE_KEY', raising=False)
+    monkeypatch.delenv('THRONE_KEY_FILE', raising=False)
+    attempts = iter((False, True))
+    authenticated = []
+
+    def read_key():
+        if not next(attempts):
+            raise RuntimeError(routes_ui.THRONE_VAULT_WAIT)
+        return 'synthetic-key'
+
+    class FakeThrone:
+        def __init__(self, address, key):
+            authenticated.append(key)
+
+        def snapshot(self, *, route_details):
+            return {'version': 'test'}, []
+
+        def profiles(self):
+            return []
+
+    def run_task(work, done, failed):
+        try:
+            result = work()
+        except routes_ui.ThroneError as exc:
+            failed(str(exc))
+        else:
+            done(result)
+
+    monkeypatch.setattr(routes_ui, 'load_throne_key', read_key)
+    monkeypatch.setattr(routes_ui, 'Throne', FakeThrone)
+    monkeypatch.setattr(window, 'run_task', run_task)
+    window.routes.refresh()
+    assert window.routes.waiting_for_vault and window.throne_page.dialog is None
+    assert authenticated == []
+
+    window.routes.poll()
+    assert window.routes.connected and not window.routes.waiting_for_vault
+    assert window.routes.client_options()[1] == 'synthetic-key'
+    assert authenticated == ['synthetic-key']
+    assert 'synthetic-key' not in open(window.settings.fileName(), encoding='utf-8').read()
+
+
+def test_saved_vpn_survives_profile_list_without_it(window, monkeypatch):
+    from types import SimpleNamespace
+    from netscan import connection_ui
+
+    panel = window.connection_panel
+    window.settings.setValue('connection/vpn_instance', 'test-instance')
+    panel.set_chain(42, 'Saved VPN', 'xray')
+    reopened = QSettings(window.settings.fileName(), QSettings.Format.IniFormat)
+    assert reopened.value('connection/native_name') == 'Saved VPN'
+    assert reopened.value('connection/native_id', type=int) == 42
+
+    profiles = []
+    client = SimpleNamespace(
+        snapshot=lambda **kwargs: ({'state': 'stopped'}, []),
+        profiles=lambda: list(profiles),
+        owned=SimpleNamespace(settings=SimpleNamespace(group=lambda: 'test-instance')),
+    )
+    monkeypatch.setattr(connection_ui, 'Throne', lambda *args: client)
+    monkeypatch.setattr(window, 'run_task', lambda run, done, failed: done(run()))
+    monkeypatch.setattr(panel.live, 'refresh', lambda: None)
+    panel.refresh()
+    assert panel.vpn_label.text() == 'Saved VPN'
+    assert not panel.vpn_available
+    assert not panel.remove_vpn.isEnabled()
+
+    profiles.append({'id': 42, 'type': 'xray', 'name': 'Saved VPN'})
+    panel.refresh()
+    assert panel.vpn_label.text() == 'Saved VPN'
+    assert panel.vpn_available
+
+
+def test_subscriptions_only_offer_list_refresh(window):
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QPushButton
+
+    page = window.subscriptions
+    captions = {widget.text() for widget in page.findChildren(QPushButton) + page.findChildren(QAction)}
+    assert 'Обновить список' in captions
+    assert 'Обновить подписку' not in captions
+    assert 'Обновить средствами Throne' not in captions

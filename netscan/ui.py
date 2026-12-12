@@ -1,22 +1,22 @@
 from __future__ import annotations
-import csv
 import os
 import ipaddress
 import sys
-from dataclasses import asdict
 from pathlib import Path
 from PySide6.QtCore import Qt, QSize, QSettings, QThread, Signal, QTimer, QRegularExpression
 from PySide6.QtGui import QPixmap, QIcon, QRegularExpressionValidator, QColor
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel,
     QListWidget, QAbstractItemView, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QHBoxLayout, QFormLayout, QSplitter,
-    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QTabWidget, QStackedWidget, QFrame, QMenu, QComboBox, QScrollArea)
-from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinBox, FluentIcon,
+    QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QStackedWidget, QFrame, QComboBox, QScrollArea)
+from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinBox, FluentIcon, Pivot, PrimaryPushButton,
                             LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
 from netscan.appearance import apply_theme
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS, SOCKS5_PORT,
-                          check_socks5_proxy, proxy_download_speed)
+                          check_selected_proxy, check_socks5_proxy, proxy_download_speed)
+from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
+from netscan.source_ui import SourceDialog
 from netscan.routes_ui import RoutesPage
 from netscan.throne_page import ThronePage
 from netscan.subscriptions import SubscriptionsPage
@@ -24,7 +24,6 @@ from netscan.connection_ui import ConnectionPanel
 from netscan.throne import Throne, ThroneError
 from netscan import __version__
 from netscan.preferences import load_credentials, save_credentials
-from netscan.sharing import make_links, make_throne_links, write_links
 from netscan.history import load_history, save_history
 
 
@@ -84,6 +83,10 @@ class Window(QMainWindow):
         self.task = None
         self.task_callbacks = None
         self.pending_page = None
+        self.closing = False
+        self.close_timer = QTimer(self)
+        self.close_timer.setInterval(50)
+        self.close_timer.timeout.connect(self.close_when_idle)
         self.quick = ''
         self.quick_result = None
         self.throne_previous.connect(self.save_previous_route)
@@ -159,14 +162,15 @@ class Window(QMainWindow):
         scan_header.addWidget(self.heading('Сканирование'), 1)
         self.scan_mode = QComboBox()
         self.scan_mode.setAccessibleName('Режим сканирования')
-        self.scan_mode.addItems(['Классика (HTTP)', 'SOCKS5'])
+        self.scan_mode.addItems(['Классика (HTTP)', 'SOCKS5', 'Все порты'])
         scan_header.addWidget(self.scan_mode)
-        self.scan_connect = self.button('Подключить Throne', lambda: self.throne_page.open_connection())
+        self.scan_connect = self.button('Подключить Throne', lambda: self.throne_page.request_connection())
         self.scan_connect.hide()
         scan_header.addWidget(self.scan_connect)
         scan_frame.addLayout(scan_header)
-        self.scan_tabs = QTabWidget()
-        self.scan_tabs.setDocumentMode(True)
+        self.scan_navigation = Pivot()
+        scan_frame.addWidget(self.scan_navigation)
+        self.scan_tabs = QStackedWidget()
         scan_frame.addWidget(self.scan_tabs, 1)
         self.pages.addWidget(scan_shell)
         self.scan_all = QCheckBox('Включить остальные подсети из очереди')
@@ -175,15 +179,15 @@ class Window(QMainWindow):
         self.scan_scope = QLabel()
         scope_row = QHBoxLayout()
         scope_row.addWidget(self.scan_scope, 1)
-        scope_row.addWidget(self.scan_all)
         scan.addLayout(scope_row)
+        self.diagnostics_title = diagnostics_title
         scan.addWidget(diagnostics_title, alignment=Qt.AlignmentFlag.AlignLeft)
         scan.addWidget(diagnostics)
         top = QHBoxLayout()
         self.count = QLabel('0 рабочих · 0 найдено'); self.count.setObjectName('counter')
         top.addWidget(self.count, 1)
         self.only_working = QCheckBox('Только рабочие'); self.only_working.toggled.connect(self.filter_rows)
-        top.addWidget(self.only_working); scan.addLayout(top)
+        scan.addLayout(top)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(['Прокси', 'Состояние', 'Google', 'Example', 'Авторизация', 'HTTP', 'мс', 'Время', 'Мбит/с'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -194,31 +198,23 @@ class Window(QMainWindow):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setToolTip('Рабочий прокси подтвердил доступ к Google и Example.com по HTTPS с проверкой сертификатов.')
         scan.addWidget(self.table, 1)
+        self.inventory_results = InventoryResults()
+        self.inventory_results.check.clicked.connect(self.check_inventory_selection)
+        scan.addWidget(self.inventory_results, 1)
+        self.inventory_results.hide()
         self.empty = QLabel('Список пуст. Добавьте подсети и начните поиск.'); self.empty.setObjectName('muted'); scan.addWidget(self.empty)
         sharing = QHBoxLayout()
         self.share = self.button('Добавить в Throne', lambda: self.import_to_throne())
         self.share.setObjectName('primary')
         sharing.addWidget(self.share)
-        self.recheck = self.button('Перепроверить', self.retest); sharing.addWidget(self.recheck)
         self.speed = self.button('Скорость', self.measure_speed)
         self.speed.setToolTip('Скачать до 5 МБ через один выбранный HTTP-прокси')
         sharing.addWidget(self.speed)
         sharing.addStretch()
-        export_button = QPushButton('Экспорт ▾')
-        export_menu = QMenu(export_button)
-        self.neko_copy = export_menu.addAction('Nekoray — скопировать HTTP-ссылки', lambda: self.copy_links(native=False))
-        self.neko_file = export_menu.addAction('Nekoray — сохранить TXT', lambda: self.export_links(native=False))
-        self.csv_action = export_menu.addAction('Таблица CSV', self.export)
-        export_menu.addSeparator()
-        self.clear_action = export_menu.addAction('Очистить результаты', self.clear_results)
-        export_button.setMenu(export_menu); sharing.addWidget(export_button); scan.addLayout(sharing)
-        share_options = QHBoxLayout()
-        self.include_credentials = QCheckBox('С логином и паролем'); self.include_credentials.setChecked(True)
-        self.include_credentials.setToolTip('Используются текущие логин и пароль из «Параметров», включая сохранённые результаты. Оба формата включают эти данные при включённой галочке. Base64 не скрывает пароль. Передавайте их только нужному приложению.')
-        share_options.addWidget(self.include_credentials)
-        share_options.addStretch()
-        scan.addLayout(share_options)
-        self.scan_tabs.addTab(scan_page, 'Результаты')
+        self.clear_action = self.button('Очистить', self.clear_results)
+        sharing.addWidget(self.clear_action)
+        scan.addLayout(sharing)
+        self.scan_tabs.addWidget(scan_page)
 
         subnet_page = QWidget(); subnet = QVBoxLayout(subnet_page); subnet.setContentsMargins(0, 0, 0, 0); subnet.setSpacing(16)
         subtitle = QLabel('Верхние строки проверяются первыми. Перетаскивайте их, чтобы изменить порядок.'); subtitle.setObjectName('muted'); subtitle.setWordWrap(True); subnet.addWidget(subtitle)
@@ -255,7 +251,7 @@ class Window(QMainWindow):
         row.addWidget(self.button('↓ Ниже', lambda: self.move(1)))
         row.addWidget(self.button('Удалить', self.remove)); row.addStretch()
         row.addWidget(self.button('Импорт .txt', self.import_networks)); box.addLayout(row)
-        subnet.addWidget(self.config, 1); self.scan_tabs.addTab(subnet_page, 'Подсети')
+        subnet.addWidget(self.config, 1); self.scan_tabs.addWidget(subnet_page)
 
         self.routes = RoutesPage(self)
         self.pages.addWidget(self.routes)
@@ -292,11 +288,21 @@ class Window(QMainWindow):
         show_password.toggled.connect(lambda shown: self.password.setEchoMode(QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password)); form.addRow('', show_password)
         note = QLabel('Авторизация используется только по запросу прокси. Параметры подключения на главной применяются через Throne.'); note.setObjectName('muted'); note.setWordWrap(True); form.addRow(note)
         params_layout.addWidget(self.params)
-        self.show_neko = QCheckBox('Показывать Nekoray в меню экспорта')
-        self.show_neko.toggled.connect(self.set_nekoray)
-        self.show_neko.setChecked(self.settings.value('show_nekoray', False, type=bool))
-        self.set_nekoray(self.show_neko.isChecked())
-        form.addRow('', self.show_neko)
+        self.include_credentials = QCheckBox('Добавлять логин и пароль при импорте в Throne')
+        self.include_credentials.setChecked(True)
+        for setting in (self.scan_all, self.only_working, self.include_credentials):
+            form.addRow(setting)
+        self.scan_form = form
+        self.proxy_fields = (self.port, self.parallel, self.timeout, self.limit, self.username,
+                             self.password, self.remember, show_password, note, self.only_working)
+        self.inventory_options = InventoryOptions(self.settings)
+        self.inventory_options.only_internet.toggled.connect(self.inventory_results.filter_internet)
+        self.inventory_results.filter_internet(self.inventory_options.only_internet.isChecked())
+        form.insertRow(0, self.inventory_options)
+        self.inventory_options.hide()
+        self.socks5_panel = self.build_socks5_panel()
+        self.socks5_panel.hide()
+        params_layout.addWidget(self.socks5_panel)
         params_layout.addWidget(self.button('Вернуть настройки NetScan по умолчанию', self.reset_defaults),
                                 alignment=Qt.AlignmentFlag.AlignLeft)
         params_layout.addStretch()
@@ -306,21 +312,23 @@ class Window(QMainWindow):
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
         settings_scroll.setWidget(params_page)
-        self.scan_tabs.addTab(settings_scroll, 'Параметры')
-        self.socks5_check_tab = self.scan_tabs.addTab(self.build_socks5_panel(), 'Проверка адреса')
-        self.scan_tabs.setTabVisible(self.socks5_check_tab, False)
+        self.scan_tabs.addWidget(settings_scroll)
+        for key, title, page in [('results', 'Результаты', scan_page), ('subnets', 'Подсети', subnet_page),
+                                 ('settings', 'Параметры', settings_scroll)]:
+            page.setObjectName(key)
+            self.scan_navigation.addItem(key, title, lambda checked=False, page=page: self.scan_tabs.setCurrentWidget(page))
+        self.scan_navigation.setCurrentItem('results')
+        self.scan_tabs.currentChanged.connect(
+            lambda index: self.scan_navigation.setCurrentItem(self.scan_tabs.widget(index).objectName()))
         self.throne_page = ThronePage(self)
         self.pages.addWidget(self.throne_page)
         self.startup_checked = False
 
         self.state = QLabel(''); self.state.setObjectName('muted'); content_layout.addWidget(self.state)
         self.progress = QProgressBar(); self.progress.setRange(0, 100); self.progress.setValue(0); self.progress.setFixedHeight(8); self.progress.setTextVisible(False); content_layout.addWidget(self.progress)
-        controls = QHBoxLayout()
-        self.start = self.button('Начать поиск', self.start_scan); self.start.setObjectName('primary')
-        self.pause = self.button('Пауза', self.toggle_pause); self.pause.setEnabled(False)
-        self.stop = self.button('Остановить', self.stop_scan); self.stop.setEnabled(False)
-        controls.addWidget(self.start); controls.addWidget(self.pause); controls.addWidget(self.stop); controls.addStretch()
-        content_layout.addLayout(controls)
+        self.start = PrimaryPushButton('Начать поиск')
+        self.start.clicked.connect(self.toggle_scan)
+        scan_header.addWidget(self.start)
         self.scan_mode.currentIndexChanged.connect(self.change_scan_mode)
         self.nav.currentRowChanged.connect(self.change_page)
         self.connection_panel = ConnectionPanel(self)
@@ -347,6 +355,8 @@ class Window(QMainWindow):
                 self.state.setText('Не удалось загрузить сохранённые результаты')
 
     def change_page(self, index):
+        if self.closing:
+            return
         self.pages.setCurrentIndex(index)
         self.refresh_scan_controls()
         self.pending_page = None
@@ -361,12 +371,7 @@ class Window(QMainWindow):
             self.connection_panel.refresh()
 
     def refresh_scan_controls(self):
-        scan_page = self.nav.currentRow() == SCAN
-        scanning = bool(self.worker and self.worker.isRunning())
-        self.start.setVisible(scan_page)
-        self.pause.setVisible(scanning or scan_page)
-        self.stop.setVisible(scanning or scan_page)
-        self.progress.setVisible(scanning or scan_page)
+        self.progress.setVisible(bool(self.worker and self.worker.isRunning()) and self.nav.currentRow() == SCAN)
 
     def change_scan_mode(self, index):
         socks5 = index == 1
@@ -375,14 +380,21 @@ class Window(QMainWindow):
         for result in self.results:
             self.add_result_row(result)
         self.update_result_count()
-        self.scan_tabs.setTabVisible(self.socks5_check_tab, socks5)
-        self.share.setVisible(not socks5)
-        self.speed.setVisible(not socks5)
-        self.include_credentials.setVisible(not socks5)
-        self.csv_action.setVisible(not socks5)
-        self.set_nekoray_actions(not socks5 and self.show_neko.isChecked())
-        self.start.setText(f'Искать SOCKS5 на порту {SOCKS5_PORT}' if socks5 else 'Начать поиск')
-        self.start.setToolTip('Поиск без авторизации. Для прокси с паролем используйте «Проверка адреса».' if socks5 else '')
+        self.socks5_panel.setVisible(socks5)
+        inventory = index == 2
+        self.inventory_results.setVisible(inventory)
+        self.inventory_options.setVisible(inventory)
+        for field in self.proxy_fields:
+            self.scan_form.setRowVisible(field, not inventory)
+        self.table.setVisible(not inventory)
+        self.count.setVisible(not inventory)
+        self.empty.setVisible(not inventory and not self.results)
+        self.diagnostics_title.setVisible(not inventory)
+        if inventory:
+            self.quick_diagnostics.hide()
+        self.share.setVisible(index == 0)
+        self.speed.setVisible(index == 0)
+        self.include_credentials.setVisible(index == 0)
         self.port.setEnabled(not socks5)
         self.refresh_scan_scope()
         self.refresh_scan_controls()
@@ -419,7 +431,7 @@ class Window(QMainWindow):
         return panel
 
     def start_socks5_check(self):
-        if self.task_running() or (self.worker and self.worker.isRunning()):
+        if self.closing or self.task_running() or self.worker is not None:
             self.socks5_status.setText('Дождитесь завершения текущей проверки.')
             return
         try:
@@ -462,28 +474,23 @@ class Window(QMainWindow):
             self.startup_checked = True
             QTimer.singleShot(0, self.throne_page.startup)
 
-    def set_nekoray(self, visible):
-        self.set_nekoray_actions(visible and self.scan_mode.currentIndex() == 0)
-        self.settings.setValue('show_nekoray', visible)
-
-    def set_nekoray_actions(self, visible):
-        self.neko_copy.setVisible(visible)
-        self.neko_file.setVisible(visible)
-
     def reset_defaults(self):
-        if self.task_running() or (self.worker and self.worker.isRunning()):
+        if self.closing or self.task_running() or self.worker is not None:
             self.state.setText('Дождитесь завершения текущей операции.')
             return
         if QMessageBox.question(self, 'Сбросить настройки NetScan?',
-                                'Восстановить параметры поиска, видимость Nekoray и наборы маршрутов?') != QMessageBox.StandardButton.Yes:
+                                'Восстановить параметры поиска и наборы маршрутов?') != QMessageBox.StandardButton.Yes:
             return
         self.port.setValue(3128)
+        self.inventory_options.reset()
+        self.inventory_options.save()
         self.parallel.setValue(12)
         self.timeout.setValue(.8)
         self.limit.setValue(0)
         self.mask.setValue(24)
         self.primary.setEditText(DEFAULT_PRIMARY)
-        self.show_neko.setChecked(False)
+        self.only_working.setChecked(False)
+        self.include_credentials.setChecked(True)
         self.scan_all.setChecked(False)
         self.routes.basic.setChecked(True)
         self.routes.select_default_services()
@@ -503,7 +510,7 @@ class Window(QMainWindow):
         return self.task is not None
 
     def run_task(self, work, success, failure):
-        if self.task_running():
+        if self.closing or self.task_running():
             return False
         self.task_callbacks = success, failure
         self.task = Task(work, self)
@@ -514,10 +521,12 @@ class Window(QMainWindow):
         return True
 
     def task_succeeded(self, value):
-        self.task_callbacks[0](value)
+        if not self.closing:
+            self.task_callbacks[0](value)
 
     def task_failed(self, message):
-        self.task_callbacks[1](message)
+        if not self.closing:
+            self.task_callbacks[1](message)
 
     def task_finished(self):
         self.task.deleteLater()
@@ -588,12 +597,18 @@ class Window(QMainWindow):
         self.empty.setText('Список пуст. Добавьте подсети и начните поиск.' if not number else 'Результаты появятся после начала поиска.')
 
     def refresh_scan_scope(self):
-        selected = len(self.networks.selectedItems()) if self.scan_mode.currentIndex() == 1 else 0
+        selected = len(self.networks.selectedItems()) if self.scan_mode.currentIndex() in (1, 2) else 0
         self.scan_all.setEnabled(not selected)
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
         self.scan_scope.setText(f'Выбрано подсетей: {selected}' if selected else f'Основная подсеть  {priority}')
 
     def save_parameters(self):
+        if self.scan_mode.currentIndex() == 2:
+            try:
+                self.inventory_options.save()
+            except ValueError as exc:
+                self.settings_notice.setText(str(exc))
+                return
         try:
             self.primary.setEditText(self.primary_network())
         except ValueError:
@@ -685,16 +700,72 @@ class Window(QMainWindow):
         networks = self.queue()
         priority = self.settings.value('primary_network', DEFAULT_PRIMARY)
         scope = prioritize(networks, priority) if self.scan_all.isChecked() else [priority]
-        if self.scan_mode.currentIndex() == 1:
+        if self.scan_mode.currentIndex() in (1, 2):
             selected = {item.text() for item in self.networks.selectedItems()}
-            self.launch([network for network in networks if network in selected] or scope, socks5=True)
+            scope = [network for network in networks if network in selected] or scope
+            if self.scan_mode.currentIndex() == 2:
+                self.launch_inventory(scope)
+            else:
+                self.launch(scope, socks5=True)
         else:
             self.launch(scope)
+
+    def launch_inventory(self, networks):
+        if self.closing or self.task_running() or self.worker is not None:
+            return
+        try:
+            scanner = self.inventory_options.save()
+        except ValueError as exc:
+            self.scan_tabs.setCurrentIndex(2)
+            self.settings_notice.setText(str(exc))
+            return
+        self.inventory_results.model.clear()
+        self.scan_tabs.setCurrentIndex(0)
+        self.worker = InventoryWorker(scanner, networks, self)
+        self.worker.batch.connect(self.inventory_results.model.append)
+        self.worker.progress.connect(self.inventory_progress)
+        self.worker.summary.connect(self.got_summary)
+        self.worker.finished.connect(self.finished)
+        self.begin_worker()
+
+    def inventory_progress(self, done, total):
+        self.progress.setValue(round(done * 100 / total) if total else 0)
+        if self.closing or self.worker.scanner.stop.is_set():
+            return
+        counts = self.inventory_results.model.progress_text()
+        self.state.setText(f'Проверено TCP-портов: {done:,} / {total:,}  {counts}')
+
+    def check_inventory_selection(self):
+        view = self.inventory_results
+        index = view.selected_source()
+        if self.closing or self.scan_mode.currentIndex() != 2 or not index.isValid() or self.task_running() or view.busy:
+            return
+        endpoint = view.model.rows[index.row()]
+        timeout = self.inventory_options.timeout.value()
+        view.busy = True
+        view.refresh_selection()
+        view.model.set_outcome(index, 'Проверяем…')
+
+        def finish(state, detail):
+            view.model.set_outcome(index, state, detail)
+            view.busy = False
+            view.refresh_selection()
+
+        def completed(result):
+            detail = result.status
+            if result.google != '—' or result.example != '—':
+                detail += f' · Google: {result.google} · Example: {result.example}'
+            finish('Есть интернет' if result.working else 'Не подтверждён', detail)
+
+        self.run_task(lambda: check_selected_proxy(endpoint.ip, endpoint.port, connect_timeout=timeout),
+                      completed, lambda message: finish('Ошибка', message))
 
     def source_scan_worker(self, subnet):
         options = self.options()
         options.limit = 0
         worker = Worker(Scanner(options), [subnet])
+        if self.closing:
+            worker.scanner.stop.set()
         self.source_worker = worker
         worker.finished.connect(self.source_scan_finished)
         return worker
@@ -713,7 +784,7 @@ class Window(QMainWindow):
         self.launch(networks, self.options(), quick='first')
 
     def launch(self, networks, options=None, quick='', *, socks5=False):
-        if (self.worker and self.worker.isRunning()) or self.task_running():
+        if self.closing or self.worker is not None or self.task_running():
             return
         self.scan_mode.setCurrentIndex(int(socks5))
         if not networks:
@@ -759,13 +830,16 @@ class Window(QMainWindow):
         self.worker.progress.connect(self.update_progress)
         self.worker.summary.connect(self.got_summary)
         self.worker.finished.connect(self.finished)
+        self.begin_worker()
+
+    def begin_worker(self):
         self.config.setEnabled(False); self.params.setEnabled(False)
         self.scan_mode.setEnabled(False)
-        self.start.setEnabled(False); self.recheck.setEnabled(False); self.clear_action.setEnabled(False)
+        self.start.setText('Остановить')
+        self.clear_action.setEnabled(False)
         self.classic.setEnabled(False); self.find_first.setEnabled(False); self.speed.setEnabled(False)
-        self.pause.setEnabled(True); self.stop.setEnabled(True)
         self.progress.setValue(0); self.state.setText('Поиск запущен…')
-        self.pause.show(); self.stop.show(); self.progress.show()
+        self.progress.show()
         self.worker.start()
 
     def scan_result(self, result):
@@ -805,6 +879,8 @@ class Window(QMainWindow):
 
     def update_progress(self, done, total, network):
         self.progress.setValue(round(done / total * 100) if total else 0)
+        if self.closing or self.worker.scanner.stop.is_set():
+            return
         mode = 'Пауза' if self.worker.scanner.paused.is_set() else 'Проверка'
         self.state.setText(f'{mode}: {network} • {done:,} / {total:,} адресов')
 
@@ -812,11 +888,21 @@ class Window(QMainWindow):
         self.last_summary = message
 
     def finished(self):
+        worker = self.worker
+        self.worker = None
+        worker.deleteLater()
+        if self.closing:
+            return
         self.config.setEnabled(True); self.params.setEnabled(True)
         self.scan_mode.setEnabled(True)
-        self.start.setEnabled(True); self.recheck.setEnabled(True); self.clear_action.setEnabled(True)
+        self.start.setText('Начать поиск')
+        self.start.setEnabled(True); self.clear_action.setEnabled(True)
         self.classic.setEnabled(True); self.find_first.setEnabled(True); self.speed.setEnabled(True)
-        self.pause.setEnabled(False); self.stop.setEnabled(False); self.pause.setText('Пауза')
+        if isinstance(worker, InventoryWorker):
+            model = self.inventory_results.model
+            self.state.setText(f'{self.last_summary} · проверено TCP-портов: {sum(model.counts.values())}  {model.progress_text()}')
+            self.refresh_scan_controls()
+            return
         if self.quick:
             if self.quick_result:
                 self.home_result.setText(f'{self.quick_result.address} • {self.quick_result.status}')
@@ -834,22 +920,20 @@ class Window(QMainWindow):
         self.persist_results()
         self.change_page(self.nav.currentRow())
 
-    def toggle_pause(self):
-        scanner = self.worker.scanner
-        if scanner.paused.is_set():
-            scanner.paused.clear(); self.pause.setText('Пауза'); self.state.setText('Поиск продолжен…')
+    def toggle_scan(self):
+        if self.closing:
+            return
+        if self.worker is not None:
+            self.stop_scan()
         else:
-            scanner.paused.set(); self.pause.setText('Продолжить'); self.state.setText('Пауза • уже начатые проверки завершаются')
+            self.start_scan()
 
     def stop_scan(self):
+        if self.worker is None:
+            return
         self.worker.scanner.stop.set(); self.state.setText('Остановка • ожидаем завершения текущих запросов…')
-        self.stop.setEnabled(False)
-
-    def retest(self):
-        if not self.results:
-            self.error('Пока нет найденных адресов.'); return
-        self.launch(list(dict.fromkeys(r.address.split(':')[0] + '/32' for r in self.results)),
-                    socks5=self.scan_mode.currentIndex() == 1)
+        self.start.setText('Остановка…')
+        self.start.setEnabled(False)
 
     def selected_results(self, working_only=False):
         visible = [row for row in range(len(self.results)) if not self.table.isRowHidden(row)]
@@ -864,34 +948,6 @@ class Window(QMainWindow):
         QApplication.clipboard().setText('\n'.join(result.address for result in selected))
         self.state.setText(f'Скопировано адресов: {len(selected)}')
 
-    def links_text(self, native=True):
-        selected = self.selected_results(working_only=True)
-        if not selected:
-            self.state.setText('Нет выбранных рабочих прокси для передачи.'); return ''
-        username = self.username.text() if self.include_credentials.isChecked() else ''
-        password = self.password.text() if self.include_credentials.isChecked() else ''
-        try:
-            return (make_throne_links if native else make_links)(selected, username=username, password=password)
-        except ValueError:
-            self.state.setText('Не удалось сформировать ссылки. Перепроверьте выбранные прокси.'); return ''
-
-    def copy_links(self, checked=False, native=True):
-        links = self.links_text(native=native)
-        if links:
-            QApplication.clipboard().setText(links)
-            self.state.setText('Профили скопированы • вставьте в Throne через Ctrl+V' if native else 'HTTP-ссылки скопированы • вставьте в Nekoray')
-
-    def export_links(self, checked=False, native=True):
-        links = self.links_text(native=native)
-        if not links: return
-        name, _ = QFileDialog.getSaveFileName(self, 'Профили Throne' if native else 'HTTP-ссылки Nekoray', 'netscan-throne.txt' if native else 'netscan-nekoray.txt', 'Текст (*.txt)')
-        if not name: return
-        try:
-            write_links(name, links)
-            self.state.setText('Ссылки сохранены • импортируйте файл в клиент')
-        except OSError:
-            self.error('Не удалось сохранить файл.')
-
     def persist_results(self):
         if os.environ.get('NETSCAN_NO_HISTORY') == '1': return
         try:
@@ -900,57 +956,58 @@ class Window(QMainWindow):
             self.state.setText('Результаты доступны в окне, но не удалось сохранить историю.')
 
     def clear_results(self):
-        if self.task_running() or (self.worker and self.worker.isRunning()): return
+        if self.closing or self.task_running() or self.worker is not None: return
+        if self.scan_mode.currentIndex() == 2:
+            self.inventory_results.model.clear()
+            self.state.clear()
+            return
         self.results.clear(); self.table.setRowCount(0); self.update_result_count()
         self.refresh_queue(); self.empty.show(); self.persist_results()
         self.state.setText('Сохранённые результаты очищены')
 
-    def export(self):
-        selected = self.selected_results()
-        if not selected:
-            self.error('Нет результатов для экспорта.'); return
-        name, _ = QFileDialog.getSaveFileName(self, 'Экспорт результатов', 'netscan-results.csv', 'CSV (*.csv)')
-        if not name: return
-        try:
-            with open(name, 'w', encoding='utf-8-sig', newline='') as out:
-                writer = csv.DictWriter(out, fieldnames=list(asdict(selected[0])))
-                writer.writeheader()
-                for result in selected:
-                    writer.writerow(asdict(result))
-        except OSError:
-            self.error('Не удалось сохранить файл.')
+    def background_work_pending(self):
+        live = self.connection_panel.live
+        return (self.worker is not None or self.source_worker is not None or
+                self.task is not None or live.busy or live.status_pending)
+
+    def close_when_idle(self):
+        if not self.background_work_pending():
+            self.close_timer.stop()
+            self.close()
 
     def closeEvent(self, event):
-        live = self.connection_panel.live
-        if live.busy or live.status_pending:
-            live.again = False
+        if not self.closing:
+            self.closing = True
+            self.pending_page = None
+            self.centralWidget().setEnabled(False)
+            live = self.connection_panel.live
             live.timer.stop()
             live.status_timer.stop()
+            live.again = False
+            live.status_epoch += 1
             live.stop.set()
-            self.state.setText('Завершаем проверку подключения…')
-            QTimer.singleShot(200, self.close)
+            live.hide()
+            self.routes.timer.stop()
+            for dialog in self.findChildren(SourceDialog):
+                if dialog.isVisible():
+                    dialog.reject()
+            for worker in (self.worker, self.source_worker):
+                if worker is not None:
+                    worker.scanner.stop.set()
+        if self.background_work_pending():
+            self.state.setText('Завершаем проверки…')
+            if not self.close_timer.isActive():
+                self.close_timer.start()
             event.ignore()
             return
-        if self.source_worker and self.source_worker.isRunning():
-            self.source_worker.scanner.stop.set()
-            self.source_worker.finished.connect(self.close)
-            event.ignore()
-            return
-        if self.worker and self.worker.isRunning():
-            self.stop_scan(); event.ignore()
-            self.state.setText('Останавливаем поиск. Закройте окно после завершения проверок.')
-        else:
-            if self.task_running():
-                self.state.setText('Дождитесь завершения текущей операции.')
-                event.ignore()
-                return
-            self.persist_results()
-            self.routes.save()
-            self.routes.key.clear()
-            self.password.clear()
-            self.socks5_password.clear()
-            self.save()
-            event.accept()
+        self.close_timer.stop()
+        self.persist_results()
+        self.routes.save()
+        self.routes.key.clear()
+        self.password.clear()
+        self.socks5_password.clear()
+        self.save()
+        event.accept()
 
 def main():
     app = QApplication(sys.argv)
