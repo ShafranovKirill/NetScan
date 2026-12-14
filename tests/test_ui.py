@@ -648,3 +648,64 @@ def test_home_compare_uses_active_listener_and_system(window, monkeypatch, enabl
     assert calls == (['http://127.0.0.1:2092', None] if enabled else [None])
     assert 'Системный маршрут · доступен' in live.label.text()
     assert ('Локальный вход Throne выключен' in live.label.text()) == (not enabled)
+
+
+def test_local_defaults_preserve_all_65_subnets_once(tmp_path, monkeypatch):
+    from netscan import networks
+    monkeypatch.setattr(networks.QStandardPaths, 'writableLocation', lambda _: str(tmp_path))
+    seed = tmp_path / 'NetScan' / 'subnets.txt'
+    seed.parent.mkdir()
+    entries = [f'10.0.{i}.0/24' for i in reversed(range(65))]
+    seed.write_text('\n'.join(entries), encoding='utf-8')
+    monkeypatch.setattr(ui, 'load_credentials', lambda: ('', ''))
+    monkeypatch.setattr(ui, 'load_history', lambda: [])
+    monkeypatch.setattr(ui, 'save_history', lambda results: None)
+    settings = QSettings(str(tmp_path / 'seed.ini'), QSettings.Format.IniFormat)
+    for expected in (entries, entries[1:]):
+        view = ui.Window(settings=settings)
+        assert [view.networks.item(i).text() for i in range(view.networks.count())] == expected
+        view.networks.takeItem(0)
+        view.save()
+        view.close()
+        view.deleteLater()
+
+
+def test_home_details_discard_changed_session(window, monkeypatch):
+    from netscan import home_status
+    from PySide6.QtCore import QEventLoop, QTimer
+    states = iter([dict(state='running', profile=dict(id=i, name='VPN')) for i in (1, 2)])
+
+    class Local:
+        def request(self, method, path):
+            assert path == 'status'
+            return next(states)
+
+    monkeypatch.setattr(home_status, 'Throne', lambda *args: Local())
+    monkeypatch.setattr(home_status, 'connection_details', lambda *args: {'IP выхода профиля': '192.0.2.1'})
+    monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
+    window.show()
+    live = window.connection_panel.live
+    loop = QEventLoop()
+    live.completed.connect(loop.quit)
+    QTimer.singleShot(2000, loop.quit)
+    live.details.click()
+    loop.exec()
+    assert live.dialog.isVisible() and live.repeat.isEnabled()
+    assert 'изменилось' in live.feedback.text()
+    assert all(field.text() == '—' for field in live.fields.values())
+    live.dialog.close()
+
+
+def test_home_details_clear_when_throne_switches_after_test(window):
+    from netscan.home_status import session_identity
+    live = window.connection_panel.live
+    live.dialog.show()
+    state = dict(state='running', profile=dict(id=1, name='VPN'))
+    rows = {'IP выхода профиля': '192.0.2.1'}
+    live.display(0, ('', 'VPN\nДоступен', True, True, rows, session_identity(state)))
+    live.display_status(live.status_epoch, state)
+    assert live.fields['IP выхода профиля'].text() == '192.0.2.1'
+    live.display_status(live.status_epoch, dict(state, profile=dict(id=2, name='VPN')))
+    assert live.fields['IP выхода профиля'].text() == '—'
+    assert not live.speed.isEnabled()
+    live.dialog.close()

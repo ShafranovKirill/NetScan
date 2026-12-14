@@ -154,3 +154,7 @@ The subscription page refreshes its local list from Throne. The commands to down
 ## 2026-12-14 · Home route diagnostics
 
 Home checks HTTPS through the active Throne listener and shows the result inline. A 200 response requires body data. The dedicated 204 endpoint accepts an empty response. “Сравнить маршруты” also checks the OS route without an explicit proxy on demand. TUN can carry both paths, so the comparison cannot prove VPN bypass. No network settings are changed. Live outage not reproduced.
+
+## 2026-12-14 · Home diagnostics
+
+Home keeps a compact status and opens the active connection details on demand. The two HTTPS probes measure response time, independently of Throne's first-hop latency and profile exit IP. A session change invalidates the displayed results. Speed and route comparison remain separate manual actions. The first-launch subnet list remains local because this repository is public. Tests exercise ordered first launch and subsequent edits using synthetic data.

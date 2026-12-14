@@ -986,6 +986,7 @@ class Window(QMainWindow):
             live.again = False
             live.status_epoch += 1
             live.stop.set()
+            live.detail_stop.set()
             live.hide()
             self.routes.timer.stop()
             for dialog in self.findChildren(SourceDialog):
