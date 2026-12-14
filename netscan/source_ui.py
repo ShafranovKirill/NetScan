@@ -2,10 +2,11 @@
 import ipaddress
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QVBoxLayout, QWidget
 from qfluentwidgets import LineEdit, PrimaryPushButton, PushButton, SpinBox
 
 from netscan.networks import DEFAULT_PRIMARY
+from netscan.source_checks import approved_sources
 
 
 CLASSIC = '10.0.0.1:3128'
@@ -17,10 +18,9 @@ class SourceDialog(QDialog):
         self.window = window
         self.address = None
         self.worker = None
-        self.matched = None
         self.subnet = window.settings.value('primary_network', DEFAULT_PRIMARY)
         self.setWindowTitle('Источник интернета')
-        self.resize(570, 465)
+        self.resize(570, 580)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(12)
@@ -30,7 +30,15 @@ class SourceDialog(QDialog):
         self.search.clicked.connect(self.start_search)
         header.addWidget(self.search)
         layout.addLayout(header)
-        self.progress = QLabel(f'Сначала проверим {CLASSIC}, затем сеть {self.subnet}.')
+        layout.addWidget(QLabel('Разрешённые прокси · по одному в строке · только на этот сеанс'))
+        self.entries = QPlainTextEdit()
+        self.entries.setAccessibleName('Разрешённые прокси')
+        self.entries.setMaximumHeight(90)
+        self.entries.setPlaceholderText('http://192.0.2.1:3128\nsocks5://192.0.2.2:1080')
+        self.entries.setPlainText('\n'.join(f'{scheme}://{ip}:{port}' for scheme, ip, port in window.approved_sources))
+        self.entries.textChanged.connect(self.invalidate_sources)
+        layout.addWidget(self.entries)
+        self.progress = QLabel('Без схемы используется HTTP. Проверка без авторизации. SOCKS5 можно только проверить.')
         self.progress.setWordWrap(True)
         layout.addWidget(self.progress)
         self.list = QListWidget()
@@ -70,35 +78,36 @@ class SourceDialog(QDialog):
         actions.addWidget(select)
         layout.addLayout(actions)
         self.ip.returnPressed.connect(self.confirm)
-        if auto_search:
+        if auto_search and window.approved_sources:
             QTimer.singleShot(0, self.start_search)
+        elif auto_search:
+            self.entries.setFocus()
+
+    def invalidate_sources(self):
+        # Never reuse a previous approval after the user edits or clears the list.
+        self.window.approved_sources = []
 
     def start_search(self):
-        if not self.isVisible() or self.worker:
+        if not self.isVisible() or self.worker or self.window.closing:
             return
-        if any(worker and worker.isRunning() for worker in (self.window.worker, self.window.source_worker)):
-            self.progress.setText('Сканер уже работает. Дождитесь окончания или введите адрес вручную.')
+        if self.window.worker or self.window.source_worker:
+            self.progress.setText('Дождитесь окончания текущей проверки.')
             return
+        try:
+            sources = approved_sources(self.entries.toPlainText())
+            self.worker = self.window.source_scan_worker(sources, self.subnet)
+        except ValueError as exc:
+            self.progress.setText(str(exc))
+            return
+        self.window.approved_sources = sources
         self.search.setEnabled(False)
-        self.matched = None
-        for address, (item, indicator) in list(self.addresses.items()):
-            if indicator.text() in ('Недоступен', 'Доступен'):
-                indicator.clear()
-                item.setData(Qt.ItemDataRole.AccessibleTextRole, address)
-        self.scan(classic=True)
-
-    def scan(self, classic):
-        self.classic = classic
-        self.scan_summary = None
-        network = '10.0.0.1/32' if classic else self.subnet
-        self.progress.setText(f'Проверяем {CLASSIC}…' if classic else f'Ищем первый доступный прокси в {network}…')
-        self.worker = self.window.source_scan_worker(network)
-        self.worker.scanner.options.limit = 1
-        if classic:
-            self.worker.scanner.options.port = 3128
-        self.worker.result.connect(self.found)
-        self.worker.progress.connect(self.scanned)
-        self.worker.summary.connect(self.complete)
+        self.entries.setReadOnly(True)
+        self.error.hide()
+        self.list.clear()
+        self.addresses.clear()
+        self.worker.found.connect(self.found)
+        self.worker.progress.connect(self.progress.setText)
+        self.worker.summary.connect(self.progress.setText)
         self.worker.finished.connect(self.worker.deleteLater)
         self.worker.finished.connect(self.released)
         self.worker.start()
@@ -107,9 +116,8 @@ class SourceDialog(QDialog):
         self.worker = None
         if not self.isVisible():
             self.deleteLater()
-        elif self.classic and not self.matched and self.scan_summary == 'Завершено':
-            self.scan(classic=False)
         else:
+            self.entries.setReadOnly(False)
             self.search.setEnabled(True)
 
     def add_address(self, address, label, status):
@@ -137,29 +145,16 @@ class SourceDialog(QDialog):
         item.setData(Qt.ItemDataRole.AccessibleTextRole, f'{label}, {address}, {status}')
         return item
 
-    def found(self, result):
-        if result.working:
-            self.matched = result.address
-            item = self.add_address(result.address, 'Классический прокси' if self.classic else 'Прокси из подсети', 'Доступен')
-            self.list.setCurrentItem(item)
-            host, port = result.address.rsplit(':', 1)
-            self.ip.setText(host)
-            self.port.setValue(int(port))
-
-    def scanned(self, done, total, subnet):
-        if not self.classic and not self.matched:
-            self.progress.setText(f'Поиск в {subnet} · проверено {done} из {total}')
-
-    def complete(self, message):
-        self.scan_summary = message
-        if self.matched:
-            self.progress.setText(f'Интернет доступен через {self.matched}. Выберите источник для подключения.')
-        elif self.classic and message == 'Завершено':
-            self.add_address(CLASSIC, 'Классический прокси', 'Недоступен')
-        elif message == 'Завершено':
-            self.progress.setText('Доступный источник не найден. Можно повторить поиск или ввести адрес вручную.')
-        else:
-            self.progress.setText(message)
+    def found(self, scheme, address):
+        if scheme == 'socks5':
+            self.progress.setText(f'SOCKS5 {address} подтвердил доступ в интернет. Для подключения здесь нужен HTTP.')
+            return
+        item = self.add_address(address, 'HTTP-прокси', 'Доступен')
+        self.list.setCurrentItem(item)
+        host, port = address.rsplit(':', 1)
+        self.ip.setText(host)
+        self.port.setValue(int(port))
+        self.progress.setText(f'Интернет доступен через {address}. Выберите источник для подключения.')
 
     def select_item(self, item):
         self.address = item.data(Qt.ItemDataRole.UserRole)
@@ -178,5 +173,5 @@ class SourceDialog(QDialog):
 
     def done(self, result):
         if self.worker:
-            self.worker.scanner.stop.set()
+            self.worker.stop.set()
         super().done(result)

@@ -285,16 +285,16 @@ def test_close_drains_source_and_live_status_together(window, monkeypatch):
         stop.wait(timeout=2)
 
     monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
-    monkeypatch.setattr('netscan.core.test_proxy', probe)
+    monkeypatch.setattr('netscan.source_checks.test_proxy', probe)
     window.nav.setCurrentRow(ui.SCAN)
     window.show()
-    worker = window.source_scan_worker('192.0.2.1/32')
+    worker = window.source_scan_worker([('http', '192.0.2.1', 3128)], '192.0.2.0/24')
     worker.start()
     assert entered.wait(1)
     live = window.connection_panel.live
     live.status_pending = True
     assert not window.close()
-    assert worker.scanner.stop.is_set() and live.stop.is_set()
+    assert worker.stop.is_set() and live.stop.is_set()
     assert not live.timer.isActive() and not live.status_timer.isActive()
     assert worker.wait(1000)
     APP.processEvents()
@@ -428,33 +428,89 @@ def test_chain_picker_filters_nodes_by_subscription_and_name(window, monkeypatch
     picker.close()
 
 
-@pytest.mark.parametrize('classic_works', [True, False])
-def test_source_search_classic_then_first_subnet_match(window, monkeypatch, classic_works):
+@pytest.mark.parametrize('success', [1, 2, 3, 5, None])
+def test_source_search_approved_list(window, monkeypatch, success):
     from netscan.source_ui import CLASSIC, SourceDialog
 
-    searched = []
-    monkeypatch.setattr(ui.Worker, 'start', lambda worker: searched.extend(worker.networks))
+    calls = []
+
+    def probe(host, port, scheme):
+        calls.append((scheme, host, port))
+        return Result(f'{host}:{port}', '', '', google='OK', example='OK' if len(calls) == success else '—')
+
+    def http(host, subnet, options, stop):
+        assert not options.username and not options.password
+        return probe(host, options.port, 'http')
+
+    monkeypatch.setattr('netscan.source_checks.test_proxy', http)
+    monkeypatch.setattr('netscan.source_checks.check_socks5_proxy',
+                        lambda host, port, **kwargs: probe(host, port, 'socks5'))
     window.settings.setValue('primary_network', '192.0.2.0/24')
-    window.port.setValue(8111)
     dialog = SourceDialog(window, CLASSIC, auto_search=True)
     dialog.show()
     APP.processEvents()
-    assert searched == ['10.0.0.1/32']
-    assert dialog.worker.scanner.options.port == 3128
-    if classic_works:
-        dialog.found(Result(CLASSIC, searched[0], 'OK', google='OK', example='OK'))
-    dialog.complete('Достигнут лимит' if classic_works else 'Завершено')
-    dialog.worker.finished.emit()
-    if classic_works:
-        assert searched == ['10.0.0.1/32']
+    assert dialog.worker is None
+    dialog.entries.setPlainText('socks5://192.0.2.5:9999\n198.51.100.2:8111\n'
+                                'http://192.0.2.3:1080\n192.0.2.3:1080')
+    dialog.search.click()
+    assert dialog.worker.wait(2000)
+    APP.processEvents()
+    expected = [('http', '192.0.2.3', 1080), ('http', '198.51.100.2', 8111), ('socks5', '192.0.2.5', 9999)]
+    assert calls == (expected * 2)[:success]
+    assert window.source_worker is None and dialog.search.isEnabled()
+    if success in (3, None):
+        assert dialog.list.count() == 0
+        assert ('SOCKS5' if success else 'Ни один') in dialog.progress.text()
+        dialog.reject()
     else:
-        assert searched == ['10.0.0.1/32', '192.0.2.0/24']
-        assert dialog.worker.scanner.options.port == 8111
-        assert dialog.worker.scanner.options.limit == 1
-        dialog.found(Result('192.0.2.3:8111', searched[1], 'OK', google='OK', example='OK'))
-    dialog.select_item(dialog.list.currentItem())
-    assert dialog.address == (CLASSIC if classic_works else '192.0.2.3:8111')
+        dialog.select_item(dialog.list.currentItem())
+        assert dialog.address == f'{calls[-1][1]}:{calls[-1][2]}'
     assert not dialog.isVisible()
+
+
+@pytest.mark.parametrize('invalid', ['', '192.0.2.0/24', 'http://user:secret@192.0.2.2:80',
+                                     '192.0.2.1:0', '192.0.2.1:65536', 'example.com:3128'])
+def test_source_rejects_invalid_list(window, invalid):
+    from netscan.source_ui import CLASSIC, SourceDialog
+
+    dialog = SourceDialog(window, CLASSIC)
+    dialog.show()
+    dialog.entries.setPlainText('192.0.2.1:3128\n' + invalid if invalid else '')
+    dialog.search.click()
+    assert dialog.worker is None and not window.approved_sources
+    assert 'secret' not in dialog.progress.text()
+    dialog.reject()
+
+
+def test_source_session_repeat_cancel_and_clear(window, monkeypatch):
+    from threading import Event
+    from netscan.source_ui import CLASSIC, SourceDialog
+
+    entered = Event()
+    calls = []
+
+    def probe(host, subnet, options, stop):
+        calls.append(host)
+        entered.set()
+        stop.wait(2)
+
+    monkeypatch.setattr('netscan.source_checks.test_proxy', probe)
+    window.approved_sources = [('http', '192.0.2.1', 3128), ('http', '192.0.2.2', 3128)]
+    dialog = SourceDialog(window, CLASSIC, auto_search=True)
+    dialog.show()
+    APP.processEvents()
+    assert entered.wait(1)
+    worker = dialog.worker
+    dialog.reject()
+    assert worker.wait(1000)
+    APP.processEvents()
+    assert calls == ['192.0.2.1']
+    assert window.source_worker is None
+    editor = SourceDialog(window, CLASSIC)
+    assert '192.0.2.1' in editor.entries.toPlainText()
+    editor.entries.clear()
+    assert not window.approved_sources
+    editor.reject()
 
 
 def test_source_accepts_manual_address_immediately(window):

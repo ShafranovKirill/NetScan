@@ -17,6 +17,7 @@ from netscan.core import (Options, Scanner, Result, normalize_networks, host_cou
 from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker, parallel_label
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.source_ui import SourceDialog
+from netscan.source_checks import SourceWorker
 from netscan.routes_ui import RoutesPage
 from netscan.throne_page import ThronePage
 from netscan.subscriptions import SubscriptionsPage
@@ -78,6 +79,7 @@ class Window(QMainWindow):
         self.resize(1180, 760)
         self.setMinimumSize(1000, 680)
         self.settings = settings if settings is not None else QSettings('NetScan', 'NetScan')
+        self.approved_sources = []
         self.source_worker = None
         self.worker = None
         self.task = None
@@ -778,12 +780,10 @@ class Window(QMainWindow):
         self.run_task(lambda: check_selected_proxy(endpoint.ip, endpoint.port, connect_timeout=timeout),
                       completed, lambda message: finish('Ошибка', message))
 
-    def source_scan_worker(self, subnet):
-        options = self.options()
-        options.limit = 0
-        worker = Worker(Scanner(options), [subnet])
+    def source_scan_worker(self, sources, primary):
+        worker = SourceWorker(sources, primary, self.timeout.value())
         if self.closing:
-            worker.scanner.stop.set()
+            worker.stop.set()
         self.source_worker = worker
         worker.finished.connect(self.source_scan_finished)
         return worker
@@ -1010,9 +1010,10 @@ class Window(QMainWindow):
             for dialog in self.findChildren(SourceDialog):
                 if dialog.isVisible():
                     dialog.reject()
-            for worker in (self.worker, self.source_worker):
-                if worker is not None:
-                    worker.scanner.stop.set()
+            if self.worker is not None:
+                self.worker.scanner.stop.set()
+            if self.source_worker is not None:
+                self.source_worker.stop.set()
         if self.background_work_pending():
             self.state.setText('Завершаем проверки…')
             if not self.close_timer.isActive():
