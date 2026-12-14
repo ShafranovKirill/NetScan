@@ -1,5 +1,6 @@
 """Choose and verify the academic HTTP proxy."""
 import ipaddress
+import os
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QVBoxLayout, QWidget
@@ -45,9 +46,21 @@ class SourceDialog(QDialog):
         self.list.setAccessibleName('Источники интернета')
         layout.addWidget(self.list, 1)
         self.addresses = {}
-        self.add_address(CLASSIC, 'Классический прокси', 'Выбран' if current == CLASSIC else '')
-        if current != CLASSIC:
-            self.add_address(current, 'Сохранённый источник', 'Выбран')
+        self.history_enabled = os.environ.get('NETSCAN_NO_HISTORY') != '1'
+        previous = window.settings.value('connection/last_verified_http', '') if self.history_enabled else ''
+        if self.history_enabled and not previous:
+            previous = next((r.address for r in reversed(window.classic_results) if r.working), '')
+        if previous:
+            try:
+                scheme, host, port = approved_sources(previous)[0]
+                previous = f'{host}:{port}' if scheme == 'http' else ''
+            except (AttributeError, ValueError):
+                previous = ''
+        self.add_address(current, 'Классический прокси' if current == CLASSIC else 'Сохранённый источник', 'Выбран')
+        if previous and previous != current:
+            self.add_address(previous, 'Ранее прошёл проверку', 'HTTP')
+        if CLASSIC not in self.addresses:
+            self.add_address(CLASSIC, 'Классический прокси', '')
         self.list.itemActivated.connect(self.select_item)
         self.list.itemClicked.connect(self.select_item)
         layout.addWidget(QLabel('Ввести адрес вручную'))
@@ -149,6 +162,10 @@ class SourceDialog(QDialog):
         if scheme == 'socks5':
             self.progress.setText(f'SOCKS5 {address} подтвердил доступ в интернет. Для подключения здесь нужен HTTP.')
             return
+        if not self.isVisible():
+            return
+        if self.history_enabled:
+            self.window.settings.setValue('connection/last_verified_http', address)
         item = self.add_address(address, 'HTTP-прокси', 'Доступен')
         self.list.setCurrentItem(item)
         host, port = address.rsplit(':', 1)

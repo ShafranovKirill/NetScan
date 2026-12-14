@@ -299,7 +299,8 @@ class Window(QMainWindow):
         note = QLabel('Авторизация используется только по запросу прокси. Параметры подключения на главной применяются через Throne.'); note.setObjectName('muted'); note.setWordWrap(True); form.addRow(note)
         params_layout.addWidget(self.params)
         self.include_credentials = QCheckBox('Добавлять логин и пароль при импорте в Throne')
-        self.include_credentials.setChecked(True)
+        self.include_credentials.setChecked(self.settings.value('include_credentials', True, type=bool))
+        self.only_working.setChecked(self.settings.value('only_working', False, type=bool))
         for setting in (self.scan_all, self.only_working, self.include_credentials):
             form.addRow(setting)
         self.scan_form = form
@@ -373,6 +374,19 @@ class Window(QMainWindow):
                     self.state.setText('Сохранённые результаты • перед использованием можно перепроверить')
             except (OSError, ValueError):
                 self.state.setText('Не удалось загрузить сохранённые результаты')
+
+        # Restore the view after loading HTTP history into its own model.
+        for key, widget in [('scan_mode', self.scan_mode), ('scan_tab', self.scan_tabs)]:
+            try:
+                index = int(self.settings.value(key, 0))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= index < widget.count():
+                widget.setCurrentIndex(index)
+        selected = self.settings.value('selected_rows', '', type=str).split(',')
+        for row in selected:
+            if row.isdecimal() and len(row) < 10 and int(row) < self.networks.count():
+                self.networks.item(int(row)).setSelected(True)
 
     def change_page(self, index):
         if self.closing:
@@ -510,6 +524,8 @@ class Window(QMainWindow):
         self.mask.setValue(24)
         self.primary.setEditText(DEFAULT_PRIMARY)
         self.only_working.setChecked(False)
+        self.networks.clearSelection()
+        self.scan_mode.setCurrentIndex(0)
         self.include_credentials.setChecked(True)
         self.scan_all.setChecked(False)
         self.routes.basic.setChecked(True)
@@ -692,7 +708,12 @@ class Window(QMainWindow):
         self.save()
 
     def save(self):
-        self.settings.setValue('networks', [self.networks.item(i).text() for i in range(self.networks.count())])
+        self.settings.setValue('networks', self.queue())
+        self.settings.setValue('selected_rows', ','.join(str(self.networks.row(item)) for item in self.networks.selectedItems()))
+        self.settings.setValue('scan_mode', self.scan_mode.currentIndex())
+        self.settings.setValue('scan_tab', self.scan_tabs.currentIndex())
+        self.settings.setValue('only_working', self.only_working.isChecked())
+        self.settings.setValue('include_credentials', self.include_credentials.isChecked())
         for name, field in [('port', self.port), ('parallel', self.parallel), ('timeout', self.timeout), ('limit', self.limit), ('mask', self.mask)]:
             self.settings.setValue(name, field.value())
         try:
@@ -979,6 +1000,8 @@ class Window(QMainWindow):
             self.inventory_results.model.clear()
             self.state.clear()
             return
+        if self.results is self.classic_results:
+            self.settings.remove('connection/last_verified_http')
         self.results.clear(); self.table.setRowCount(0); self.update_result_count()
         self.refresh_queue(); self.empty.show(); self.persist_results()
         self.state.setText('Сохранённые результаты очищены')

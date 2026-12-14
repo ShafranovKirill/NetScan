@@ -199,6 +199,62 @@ def test_saved_results_load_and_clear(tmp_path, monkeypatch):
         shiboken6.delete(w)
 
 
+def test_restart_remembers_view_selection_and_verified_source(window, monkeypatch):
+    from netscan.source_ui import CLASSIC, SourceDialog
+    import shiboken6
+
+    monkeypatch.delenv('NETSCAN_NO_HISTORY', raising=False)
+    window.add_text('192.0.2.0/24\n198.51.100.0/24\n203.0.113.0/24')
+    window.networks.item(0).setSelected(True)
+    window.networks.item(2).setSelected(True)
+    window.primary.setEditText('198.51.100.0/24')
+    window.only_working.setChecked(True)
+    window.include_credentials.setChecked(False)
+    window.scan_mode.setCurrentIndex(1)
+    window.scan_tabs.setCurrentIndex(1)
+    dialog = SourceDialog(window, CLASSIC)
+    dialog.show()
+    dialog.found('http', '192.0.2.3:3128')
+    dialog.reject()
+    window.close()
+    window.settings.sync()
+
+    result = Result('192.0.2.4:3128', '192.0.2.0/24', 'Нет ответа')
+    monkeypatch.setattr(ui, 'load_history', lambda: [result])
+    restored = ui.Window(settings=QSettings(window.settings.fileName(), QSettings.Format.IniFormat))
+    try:
+        assert restored.scan_mode.currentIndex() == restored.scan_tabs.currentIndex() == 1
+        assert restored.primary.currentText() == '198.51.100.0/24'
+        assert {item.text() for item in restored.networks.selectedItems()} == {'192.0.2.0/24', '203.0.113.0/24'}
+        assert restored.only_working.isChecked() and not restored.include_credentials.isChecked()
+        assert restored.classic_results == [result] and not restored.socks5_results
+        assert restored.worker is None and restored.source_worker is None
+        assert restored.connection_panel.address == CLASSIC and not restored.approved_sources
+        picker = SourceDialog(restored, CLASSIC)
+        picker.select_item(picker.addresses['192.0.2.3:3128'][0])
+        assert picker.address == '192.0.2.3:3128'
+        restored.scan_mode.setCurrentIndex(0)
+        assert restored.table.isRowHidden(0)
+        restored.clear_results()
+        assert not restored.settings.contains('connection/last_verified_http')
+    finally:
+        restored.close()
+        shiboken6.delete(restored)
+
+
+def test_source_history_respects_opt_out(window, monkeypatch):
+    from netscan.source_ui import CLASSIC, SourceDialog
+
+    monkeypatch.setenv('NETSCAN_NO_HISTORY', '1')
+    window.settings.setValue('connection/last_verified_http', '192.0.2.5:3128')
+    dialog = SourceDialog(window, CLASSIC)
+    dialog.show()
+    assert '192.0.2.5:3128' not in dialog.addresses
+    dialog.found('http', '192.0.2.3:3128')
+    assert window.settings.value('connection/last_verified_http') == '192.0.2.5:3128'
+    dialog.reject()
+
+
 def test_hidden_selection_falls_back_to_visible_working(window):
     add_working(window, '192.168.1.10:3128')
     window.add_result(Result('192.168.1.12:3128', '192.168.1.0/24', 'Нужна авторизация'))
