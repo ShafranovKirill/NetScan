@@ -171,3 +171,9 @@ Use Edit for an existing domain. A missing target must be reselected before savi
 The redesign also covers Home, the scan settings footer, empty tables and Throne setup.
 Checked at 1000×680 and 1180×760 with isolated settings. 55 targeted Qt tests passed.
 Local build uses work/socks5-check-venv/bin/python. Integration awaits design approval.
+
+## 2026-12-14 · Home approved proxy list
+Home checks only explicitly listed IPv4 endpoints, without forwarding stored credentials.
+The session list is invalidated on edit. HTTP in the primary network goes first, then
+remaining HTTP, SOCKS5 and one retry. A confirmed SOCKS5 result is diagnostic only
+because the Home connection and route configuration expect HTTP.
