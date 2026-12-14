@@ -4,7 +4,7 @@ import threading
 
 import httpx
 from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import PushButton
 
 from netscan.chain_checks import profile_test
@@ -45,15 +45,44 @@ def current_path(status, hops=()):
     return ' · '.join(filter(None, (mode, profile, route)))
 
 
-def internet_available(client):
-    for url, code in [('https://www.google.com/generate_204', 204), ('https://example.com/', 200)]:
+def probe_https(client):
+    failure = 'нет связи'
+    for url, code in [('https://example.com/', 200), ('https://www.google.com/generate_204', 204)]:
         try:
             with client.stream('GET', url) as reply:
-                if reply.status_code == code:
-                    return True
+                if reply.status_code != code:
+                    failure = f'HTTP {reply.status_code}'
+                elif code == 204 or next(reply.iter_bytes(), b''):
+                    return 'доступен'
+                else:
+                    failure = 'пустой ответ'
+        except httpx.ReadTimeout:
+            if failure == 'нет связи':
+                failure = 'нет ответа в срок'
         except httpx.HTTPError:
             continue
-    return False
+    return failure
+
+
+def check_path(proxy):
+    with httpx.Client(proxy=proxy, trust_env=False, timeout=4) as http:
+        return probe_https(http)
+
+
+def diagnose(proxy, compare=False):
+    result = check_path(proxy)
+    if proxy is None:
+        return f'Системный маршрут · {result}'
+    message = f'Через Throne · {result}'
+    if compare:
+        system = check_path(None)
+        message += f'\nСистемный маршрут · {system}'
+        if system == 'доступен' and result == 'нет ответа в срок':
+            message += '\nВозможно, подключение Throne зависло'
+        elif result == 'доступен' and system == 'нет ответа в срок':
+            message += '\nПроверьте системный маршрут и TUN'
+        message += '\nСистемный маршрут может проходить через TUN'
+    return message
 
 
 class HomeStatus(QWidget):
@@ -75,9 +104,16 @@ class HomeStatus(QWidget):
         self.speed.setToolTip('Измерить скорость действующего подключения')
         self.speed.setEnabled(False)
         self.speed.clicked.connect(lambda: self.refresh(speed=True))
-        row = QHBoxLayout(self)
+        self.compare = PushButton('Сравнить маршруты')
+        self.compare.setToolTip('Проверить HTTPS через Throne и без явного прокси. Системный путь может идти через TUN.')
+        self.compare.clicked.connect(lambda: self.refresh(compare=True))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.label)
+        row = QHBoxLayout()
+        layout.addLayout(row)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self.label, 1)
+        row.addWidget(self.compare)
         row.addWidget(self.speed)
         self.completed.connect(self.display)
         self.timer = QTimer(self)
@@ -114,7 +150,7 @@ class HomeStatus(QWidget):
         if epoch == self.status_epoch and not self.panel.window.task_running():
             self.panel.receive_status(status)
 
-    def refresh(self, speed=False):
+    def refresh(self, speed=False, compare=False):
         if not self.isVisible():
             return
         self.serial += 1
@@ -130,7 +166,11 @@ class HomeStatus(QWidget):
         options.request_timeout = 3
         self.busy = True
         self.speed.setEnabled(False)
-        if speed:
+        self.compare.setEnabled(False)
+        if compare:
+            self.label.setText('Сравниваем маршруты…')
+            self.label.show()
+        elif speed:
             self.speed.setText('Измеряем…')
         else:
             self.panel.source_hint.setText('Проверяем доступность источника…')
@@ -140,7 +180,7 @@ class HomeStatus(QWidget):
             message = 'Нет связи с Throne'
             measurable = False
             try:
-                if not speed:
+                if not speed and not compare:
                     host, port = address.rsplit(':', 1)
                     options.port = int(port)
                     result = test_proxy(host, host, options, self.stop)
@@ -166,7 +206,7 @@ class HomeStatus(QWidget):
                 status = client.request('GET', 'status')
                 active = status.get('profile') or {}
                 hops = []
-                if active.get('type') == 'chain':
+                if not compare and active.get('type') == 'chain':
                     config = client.request('GET', f'profiles/{active["id"]}/config')
                     catalog = {p['id']: p for p in client.profiles()}
                     for hop in config.get('outbound', {}).get('list', []):
@@ -177,17 +217,19 @@ class HomeStatus(QWidget):
                             hops.append(item.get('name') or item.get('address') or f'Профиль {hop}')
                 message = current_path(status, hops)
                 proxy = live_proxy(status)
-                if proxy or status.get('state') == 'idle':
-                    measurable = True
-                    if proxy is None:
-                        message += ' · проверка сети без Throne'
-                    with httpx.Client(proxy=proxy, trust_env=False, timeout=4) as http:
-                        if speed:
+                idle = status.get('state') == 'idle'
+                if proxy or idle or (compare and status.get('state') == 'running'):
+                    measurable = bool(proxy or idle)
+                    if speed:
+                        with httpx.Client(proxy=proxy, trust_env=False, timeout=4) as http:
                             rate = download_speed(http)
-                            message += f'\nИнтернет доступен · {rate:.1f} Мбит/с'
-                        else:
-                            online = internet_available(http)
-                            message += '\n' + ('Интернет доступен' if online else 'Доступ в интернет не подтверждён')
+                        message += f'\nИнтернет доступен · {rate:.1f} Мбит/с'
+                    else:
+                        if compare and not proxy:
+                            message += '\nThrone выключен' if idle else '\nЛокальный вход Throne выключен'
+                        message += '\n' + diagnose(proxy, compare)
+                        if compare and not proxy and status.get('tun'):
+                            message += '\nСистемный маршрут может проходить через TUN'
                     latest = client.request('GET', 'status')
                     if session_identity(latest) != session_identity(status):
                         message = current_path(latest) + '\nПодключение изменилось во время проверки'
@@ -197,7 +239,7 @@ class HomeStatus(QWidget):
                 if measurable:
                     message += '\n' + ('Замер скорости не удался' if speed else 'Доступ в интернет не подтверждён')
             finally:
-                self.completed.emit(serial, (source, message, measurable, speed))
+                self.completed.emit(serial, (source, message, measurable, speed or compare))
 
         QThreadPool.globalInstance().start(work)
 
@@ -212,7 +254,7 @@ class HomeStatus(QWidget):
                 self.panel.source_hint.setText(source or 'Доступность неизвестна')
             self.speed.setText('Проверить скорость')
             self.speed.setToolTip(message)
-            if measured:
-                self.label.setText(message.split('\n')[-1])
-                self.label.show()
+            self.compare.setEnabled(True)
+            self.label.setText(message.partition('\n')[2] or message)
+            self.label.show()
             self.speed.setEnabled(measurable)

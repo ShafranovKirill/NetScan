@@ -1,4 +1,4 @@
-from netscan.home_status import current_path, internet_available, live_proxy
+from netscan.home_status import current_path, probe_https, live_proxy
 import httpx
 
 
@@ -14,8 +14,8 @@ def test_active_path_uses_advertised_listener_and_current_profile():
 
 def test_probe_uses_second_verified_endpoint_when_first_is_blocked():
     with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(
-            200 if req.url.host == 'example.com' else 403))) as client:
-        assert internet_available(client)
+            204 if req.url.host == 'www.google.com' else 403))) as client:
+        assert probe_https(client) == 'доступен'
 
 
 def test_traffic_counters_do_not_change_session_identity():
@@ -24,3 +24,47 @@ def test_traffic_counters_do_not_change_session_identity():
                  inbound=dict(enabled=True, address='127.0.0.1', port=2080))
     assert session_identity(state) == session_identity(dict(state, profile=dict(id=4, traffic_down=123456)))
     assert session_identity(state) != session_identity(dict(state, profile=dict(id=5)))
+
+
+def test_headers_without_data_do_not_confirm_connectivity():
+    class Stalled(httpx.SyncByteStream):
+        def __iter__(self):
+            raise httpx.ReadTimeout('no response body')
+
+    def request(req):
+        if req.url.host == 'example.com':
+            return httpx.Response(200, stream=Stalled())
+        raise httpx.ReadTimeout('no headers')
+
+    with httpx.Client(transport=httpx.MockTransport(request)) as client:
+        assert probe_https(client) == 'нет ответа в срок'
+
+
+def test_empty_body_and_denial_are_not_success():
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(
+            200 if req.url.host == 'example.com' else 403))) as client:
+        assert probe_https(client) == 'HTTP 403'
+
+
+def test_manual_comparison_only_and_stalled_path(monkeypatch):
+    from netscan import home_status
+    calls = []
+
+    def probe(proxy):
+        calls.append(proxy)
+        return 'нет ответа в срок' if proxy else 'доступен'
+
+    monkeypatch.setattr(home_status, 'check_path', probe)
+    assert 'нет ответа' in home_status.diagnose('listener')
+    assert calls == ['listener']
+    result = home_status.diagnose('listener', compare=True)
+    assert calls == ['listener', 'listener', None]
+    assert 'зависло' in result and 'через TUN' in result
+
+
+def test_system_timeout_and_dual_failure(monkeypatch):
+    from netscan import home_status
+    monkeypatch.setattr(home_status, 'check_path', lambda proxy: 'доступен' if proxy else 'нет ответа в срок')
+    assert 'Проверьте системный маршрут' in home_status.diagnose('listener', True)
+    monkeypatch.setattr(home_status, 'check_path', lambda proxy: 'нет ответа в срок')
+    assert 'зависло' not in home_status.diagnose('listener', True)
