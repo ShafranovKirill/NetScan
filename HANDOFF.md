@@ -177,3 +177,10 @@ Home checks only explicitly listed IPv4 endpoints, without forwarding stored cre
 The session list is invalidated on edit. HTTP in the primary network goes first, then
 remaining HTTP, SOCKS5 and one retry. A confirmed SOCKS5 result is diagnostic only
 because the Home connection and route configuration expect HTTP.
+
+## 2026-12-14 · Remember desktop choices
+Restore the scan view after HTTP history loads. Selection stores row numbers alongside
+the existing local queue. Keep the subnet preset local and respect user removals.
+The Home picker offers the last verified HTTP endpoint without changing the selected
+source or starting a check. Clearing HTTP results removes the shortcut. The full
+approved proxy list remains session-only. NETSCAN_NO_HISTORY disables the shortcut.
