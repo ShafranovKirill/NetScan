@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFo
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, PushButton
+from netscan.appearance import table_message
 from netscan.chain_checks import show_chain_dialog
 from netscan.throne import Throne, ThroneError
 from netscan.preferences import SERVICE, _vault
@@ -177,7 +178,11 @@ class SubscriptionsPage(QWidget):
         add.setObjectName('primary')
         header.addWidget(add)
         layout.addLayout(header)
+        layout.setSpacing(14)
         self.table = QTableWidget(0, 3)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.empty = table_message(self.table, 'Список пуст. Добавьте подписку или обновите список из Throne.')
         self.table.setHorizontalHeaderLabels(['Подписка', 'Узлов', 'Обновлена'])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -231,6 +236,7 @@ class SubscriptionsPage(QWidget):
         message, groups = result
         selected = self.table.item(self.table.currentRow(), 0)
         selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+        self.empty.setVisible(not groups)
         self.table.setRowCount(0)
         for group in groups:
             row = self.table.rowCount()
@@ -249,7 +255,7 @@ class SubscriptionsPage(QWidget):
             if selected_id == group['id']:
                 self.table.selectRow(row)
         self.selection_changed()
-        self.status.setText(message or ('' if groups else 'В Throne пока нет подписок.'))
+        self.status.setText(message)
 
     def refresh(self):
         self.perform()

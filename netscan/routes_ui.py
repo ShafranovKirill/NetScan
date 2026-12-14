@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import os
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
                                QFormLayout, QHBoxLayout, QLabel,
-                               QListWidget, QPlainTextEdit, QVBoxLayout, QWidget)
+                               QAbstractItemView, QFrame, QHeaderView, QPlainTextEdit, QTabWidget,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from qfluentwidgets import CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox as QSpinBox
-from netscan.appearance import ChoiceBox as QComboBox
+from qfluentwidgets import PrimaryPushButton, CheckBox as QCheckBox, LineEdit as QLineEdit, SpinBox as QSpinBox
+from netscan.appearance import ChoiceBox as QComboBox, section, table_message
 from netscan.source_ui import CLASSIC
 from netscan import mobile_lists
 from netscan.preferences import THRONE_VAULT_WAIT, load_throne_key, save_throne_key
@@ -39,6 +40,7 @@ class RoutesPage(QWidget):
         except (ValueError, TypeError):
             self.overrides = {}
         layout = QVBoxLayout(self)
+        layout.setSpacing(14)
         layout.addWidget(window.heading('Маршруты'))
 
         api = QFormLayout()
@@ -47,7 +49,9 @@ class RoutesPage(QWidget):
                        '3. Нажмите кнопку ниже. NetScan возьмёт порт и ключ из буфера и сохранит ключ после подключения.')
         guide.setWordWrap(True)
         api.addRow(guide)
-        api.addRow(window.button('Вставить из Throne и подключить', self.paste_api))
+        paste = PrimaryPushButton('Вставить из Throne и подключить')
+        paste.clicked.connect(self.paste_api)
+        api.addRow(paste)
         previous = self.settings.value('throne/address', '') or os.environ.get('THRONE_ADDR', '')
         self.api_port = QSpinBox()
         self.api_port.setRange(1, 65535)
@@ -79,74 +83,61 @@ class RoutesPage(QWidget):
         api_layout.addWidget(api_box)
         self.status = QLabel('Проверяем локальный Throne…')
         self.status.setWordWrap(True)
-        connection = QHBoxLayout()
-        connection.addWidget(self.status, 1)
-        layout.addLayout(connection)
-
-        presets = QHBoxLayout()
-        self.basic = QCheckBox('Основные RU-сервисы')
-        self.basic.setChecked(self.settings.value('throne/basic', True, type=bool))
-        self.mobile = QCheckBox('Полный мобильный белый список')
-        self.mobile.setChecked(self.settings.value('throne/mobile', False, type=bool))
-        presets.addWidget(self.basic)
-        presets.addWidget(window.button('Выбрать сервисы', self.choose_services))
-
-        presets.addStretch()
-        layout.addLayout(presets)
-        self.service_summary = QLabel()
-        self.service_summary.setWordWrap(True)
-        layout.addWidget(self.service_summary)
-        self.show_services()
-        mobile_row = QHBoxLayout()
-        mobile_row.addWidget(self.mobile)
-        self.list_info = QLabel()
-        mobile_row.addWidget(self.list_info, 1)
-        mobile_row.addWidget(window.button('Обновить список', self.update_mobile))
-        layout.addLayout(mobile_row)
-        self.show_mobile(mobile_lists.snapshot())
-
-
-        extra = QWidget()
-        extra_layout = QVBoxLayout(extra)
-        extra_layout.setContentsMargins(0, 0, 0, 0)
-        extra_toggle = window.button('Добавить домен или изменить правила', lambda: extra.setVisible(not extra.isVisible()))
-        layout.addWidget(extra_toggle)
-        layout.addWidget(extra)
-        extra.setVisible(bool(self.overrides or self.settings.value('throne/direct', '')))
-        self.direct = QPlainTextEdit(self.settings.value('throne/direct', ''))
-        self.direct.setPlaceholderText('Домены через академический источник, по одному на строку')
-        extra_layout.addWidget(self.direct, 1)
-
-        custom = QHBoxLayout()
-        self.domain = QLineEdit()
-        self.domain.setPlaceholderText('Например, ctfcup.online')
-        self.outbound = QComboBox()
-        self.set_outbounds([])
-        custom.addWidget(self.domain, 1)
-        custom.addWidget(self.outbound, 1)
-        custom.addWidget(window.button('Назначить', self.add_rule))
-        extra_layout.addLayout(custom)
-        self.rules = QListWidget()
-        self.rules.setMaximumHeight(105)
-        extra_layout.addWidget(self.rules)
-        self.render_rules()
-
-        destination = QFormLayout()
+        self.status.setObjectName('routeStatus')
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        tabs = QTabWidget()
+        layout.addWidget(tabs, 1)
+        lists = QWidget()
+        tabs.addTab(lists, 'Белые списки')
+        presets = QVBoxLayout(lists)
+        presets.setContentsMargins(0, 4, 0, 0)
+        presets.setSpacing(12)
+        source, destination = section('Источник для белых списков')
         self.route_source = QComboBox()
         self.route_source.addItem('HTTP-источник с главной', 'selected')
         self.route_source.addItem(f'Классический · {CLASSIC}', 'classic')
         self.route_source.setCurrentIndex(int(self.settings.value('throne/route_source_mode') == 'classic'))
-        destination.addRow('Белый список через', self.route_source)
-        layout.addLayout(destination)
+        self.route_source.setAccessibleName('Источник для белых списков')
+        destination.addWidget(self.route_source)
+        presets.addWidget(source)
+
+        self.basic = QCheckBox('Основные RU-сервисы')
+        self.basic.setChecked(self.settings.value('throne/basic', True, type=bool))
+        self.mobile = QCheckBox('Полный мобильный белый список')
+        self.mobile.setChecked(self.settings.value('throne/mobile', False, type=bool))
+        self.service_summary = QLabel()
+        self.list_info = QLabel()
+        self.show_services()
+        self.show_mobile(mobile_lists.snapshot())
+        for toggle, summary, title, action in (
+            (self.basic, self.service_summary, 'Выбрать сервисы', self.choose_services),
+            (self.mobile, self.list_info, 'Обновить список', self.update_mobile),
+        ):
+            card = QFrame()
+            card.setObjectName('connectionStep')
+            groups = QVBoxLayout(card)
+            groups.setContentsMargins(18, 12, 18, 12)
+            row = QHBoxLayout()
+            row.addWidget(toggle, 1)
+            row.addWidget(window.button(title, action))
+            groups.addLayout(row)
+            summary.setObjectName('muted')
+            summary.setWordWrap(True)
+            groups.addWidget(summary)
+            presets.addWidget(card)
+        presets.addStretch()
+
+        custom = QWidget()
+        tabs.addTab(custom, 'Правила доменов')
+        self.build_rules(custom)
         actions = QHBoxLayout()
-        extra_layout.addWidget(window.button('Удалить правило', self.remove_rule))
-        layout.addStretch()
         actions.addStretch()
-        self.disable = window.button('Выключить', self.deactivate)
+        self.disable = window.button('Выключить маршрут', self.deactivate)
         self.disable.setEnabled(False)
         actions.addWidget(self.disable)
-        self.apply = window.button('Применить ко всему Throne', self.activate)
-        self.apply.setObjectName('primary')
+        self.apply = PrimaryPushButton('Применить ко всему Throne')
+        self.apply.clicked.connect(self.activate)
         actions.addWidget(self.apply)
         layout.addLayout(actions)
 
@@ -154,6 +145,65 @@ class RoutesPage(QWidget):
         self.timer.setInterval(6000)
         self.timer.timeout.connect(self.poll)
         self.timer.start()
+
+    def build_rules(self, page):
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel('Дополнительные домены через источник белого списка'))
+        self.direct = QPlainTextEdit(self.settings.value('throne/direct', ''))
+        self.direct.setPlaceholderText('По одному домену на строку')
+        self.direct.setFixedHeight(72)
+        layout.addWidget(self.direct)
+        header = QHBoxLayout()
+        heading = QLabel('Индивидуальные правила')
+        heading.setObjectName('stepHeading')
+        header.addWidget(heading, 1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Домен или маршрут')
+        self.search.setAccessibleName('Поиск по правилам')
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(220)
+        self.search.textChanged.connect(self.filter_rules)
+        header.addWidget(self.search)
+        layout.addLayout(header)
+        self.rules = QTableWidget(0, 2)
+        self.rules.setHorizontalHeaderLabels(['Домен', 'Маршрут'])
+        self.rules.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.rules.verticalHeader().hide()
+        self.rules.setShowGrid(False)
+        self.rules.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.rules.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.rules.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.rules.itemDoubleClicked.connect(self.edit_rule)
+        self.rules_hint = table_message(self.rules, '')
+        layout.addWidget(self.rules, 1)
+        self.edit = self.window.button('Изменить', self.edit_rule)
+        self.remove = self.window.button('Удалить', self.remove_rule)
+        header.addWidget(self.edit)
+        header.addWidget(self.remove)
+        self.rules.itemSelectionChanged.connect(self.update_selection)
+        self.domain = QLineEdit()
+        self.domain.setPlaceholderText('Например, example.org')
+        self.domain.returnPressed.connect(self.add_rule)
+        self.outbound = QComboBox()
+        self.outbound.setAccessibleName('Маршрут домена')
+        self.outbound.setPlaceholderText('Выберите маршрут')
+        self.editing = None
+        self.set_outbounds([])
+        editor = QHBoxLayout()
+        editor.addWidget(self.domain, 1)
+        editor.addWidget(self.outbound, 1)
+        self.assign = self.window.button('Назначить', self.add_rule)
+        editor.addWidget(self.assign)
+        self.cancel = self.window.button('Отмена', self.cancel_edit)
+        editor.addWidget(self.cancel)
+        layout.addLayout(editor)
+        self.rule_error = QLabel()
+        self.rule_error.setObjectName('routeError')
+        self.rule_error.setWordWrap(True)
+        layout.addWidget(self.rule_error)
+        self.render_rules()
 
     def save(self):
         self.settings.setValue('throne/address', f'127.0.0.1:{self.api_port.value()}')
@@ -231,7 +281,8 @@ class RoutesPage(QWidget):
 
     def show_mobile(self, data):
         domains, ips, ranges = data['counts']
-        self.list_info.setText(f"{data['date']} · доменов {domains} · IP {ips} · подсетей {ranges}")
+        counts = f'{domains:,} доменов  ·  {ips:,} IP  ·  {ranges:,} подсетей'.replace(',', ' ')
+        self.list_info.setText(f"{counts}  ·  от {data['date']}")
 
     def update_mobile(self):
         def done(data):
@@ -249,29 +300,79 @@ class RoutesPage(QWidget):
         for profile in profiles:
             self.outbound.addItem(profile['name'], profile['id'])
         index = self.outbound.findData(selected)
-        self.outbound.setCurrentIndex(max(index, 0))
+        self.outbound.setCurrentIndex(0 if selected is None and not self.editing else index)
 
     def render_rules(self):
-        self.rules.clear()
+        self.cancel_edit()
+        self.rules.setRowCount(0)
         for domain, target in self.overrides.items():
-            label = target['name']
-            self.rules.addItem(f'{domain} → {label}')
+            row = self.rules.rowCount()
+            self.rules.insertRow(row)
+            self.rules.setItem(row, 0, QTableWidgetItem(domain))
+            self.rules.setItem(row, 1, QTableWidgetItem(target['name']))
+        self.filter_rules()
+
+    def filter_rules(self):
+        query = self.search.text().strip().casefold()
+        self.rules.clearSelection()
+        visible = 0
+        for row in range(self.rules.rowCount()):
+            match = any(query in self.rules.item(row, col).text().casefold() for col in (0, 1))
+            self.rules.setRowHidden(row, not match)
+            visible += int(match)
+        self.rules_hint.setText('Совпадений нет' if query else 'Добавьте домен и выберите маршрут ниже')
+        self.rules_hint.setVisible(not visible)
+        self.update_selection()
+
+    def update_selection(self):
+        selected = bool(self.rules.selectedItems())
+        self.edit.setEnabled(selected)
+        self.remove.setEnabled(selected)
+
+    def edit_rule(self):
+        if not self.rules.selectedItems():
+            return
+        domain = self.rules.item(self.rules.currentRow(), 0).text()
+        self.editing = domain
+        self.domain.setText(domain)
+        self.outbound.setCurrentIndex(self.outbound.findData(self.overrides[domain]['id']))
+        self.assign.setText('Сохранить')
+        self.cancel.show()
+        self.domain.setFocus()
+        self.rule_error.setText('Выберите доступный маршрут.' if self.outbound.currentIndex() < 0 else '')
+
+    def cancel_edit(self):
+        self.editing = None
+        self.domain.clear()
+        self.assign.setText('Назначить')
+        self.cancel.hide()
+        if self.outbound.currentIndex() < 0:
+            self.outbound.setCurrentIndex(0)
+        self.rule_error.clear()
 
     def add_rule(self):
         try:
             domain = normalize_domain(self.domain.text())
         except ValueError:
-            self.status.setText('Введите домен, например ctfcup.online.')
+            self.rule_error.setText('Введите домен, например example.org.')
             return
+        if self.outbound.currentIndex() < 0:
+            self.rule_error.setText('Выберите доступный маршрут.')
+            return
+        if domain != self.editing and domain in self.overrides:
+            self.rule_error.setText('Правило уже есть. Выберите его в таблице и нажмите «Изменить».')
+            return
+        if self.editing and self.editing != domain:
+            del self.overrides[self.editing]
         self.overrides[domain] = {'id': self.outbound.currentData(), 'name': self.outbound.currentText()}
-        self.domain.clear()
+        self.search.clear()
         self.render_rules()
         self.save()
 
     def remove_rule(self):
-        index = self.rules.currentRow()
-        if index >= 0:
-            del self.overrides[list(self.overrides)[index]]
+        if self.rules.selectedItems():
+            domain = self.rules.item(self.rules.currentRow(), 0).text()
+            del self.overrides[domain]
             self.render_rules()
             self.save()
 

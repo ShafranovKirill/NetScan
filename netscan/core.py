@@ -227,7 +227,7 @@ class Scanner:
 
     def run(self, networks: list[str], on_result: Callable[[Result], None],
             on_progress: Callable[[int, int, str], None]) -> str:
-        if not 1 <= self.options.concurrency <= 64:
+        if not 1 <= self.options.concurrency <= 2000:
             raise ValueError('Число проверок должно быть от 1 до 64.')
         if not 1 <= self.options.port <= 65535:
             raise ValueError('Некорректный порт.')

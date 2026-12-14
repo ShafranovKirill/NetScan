@@ -128,12 +128,11 @@ class ConnectionPanel(QFrame):
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
         source_box, first = self.step('Источник интернета', FluentIcon.WIFI)
-        box.addWidget(source_box, 1)
+        box.addWidget(source_box)
         self.source_label = QLabel()
         self.source_label.setObjectName('serverAddress')
         self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         first.addWidget(self.source_label)
-        first.addStretch(1)
         source_actions = QHBoxLayout()
         self.source_hint = QLabel()
         self.source_hint.setObjectName('muted')
@@ -147,12 +146,11 @@ class ConnectionPanel(QFrame):
         first.addLayout(source_actions)
 
         vpn_box, second = self.step('VPN', FluentIcon.VPN)
-        box.addWidget(vpn_box, 1)
+        box.addWidget(vpn_box)
         self.vpn_label = QLabel()
         self.vpn_label.setWordWrap(True)
         self.vpn_label.setObjectName('vpnName')
         second.addWidget(self.vpn_label)
-        second.addStretch(1)
         vpn_actions = QHBoxLayout()
         self.vpn_hint = QLabel()
         self.vpn_hint.setWordWrap(True)
@@ -183,6 +181,7 @@ class ConnectionPanel(QFrame):
         self.live = HomeStatus(self)
         card.addWidget(self.live.label)
         box.addWidget(history)
+        box.addStretch(1)
 
         actions = QHBoxLayout()
         self.enable = PrimaryPushButton(FluentIcon.POWER_BUTTON, 'Включить')
@@ -222,7 +221,7 @@ class ConnectionPanel(QFrame):
         card.setObjectName('connectionStep')
         layout = QVBoxLayout(card)
         layout.setContentsMargins(24, 16, 24, 16)
-        layout.setSpacing(5)
+        layout.setSpacing(10)
         header = QHBoxLayout()
         mark = QLabel()
         mark.setPixmap(icon.icon(Theme.DARK).pixmap(22, 22))
@@ -231,7 +230,6 @@ class ConnectionPanel(QFrame):
         heading.setObjectName('stepHeading')
         header.addWidget(heading, 1)
         layout.addLayout(header)
-        layout.addStretch(1)
         return card, layout
 
     def choose_source(self, automatic=False):
