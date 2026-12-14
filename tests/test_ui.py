@@ -709,3 +709,16 @@ def test_home_details_clear_when_throne_switches_after_test(window):
     assert live.fields['IP выхода профиля'].text() == '—'
     assert not live.speed.isEnabled()
     live.dialog.close()
+
+
+def test_parallel_ranges_are_visible_and_match_controls(window):
+    for form, field, mode, default in (
+        (window.scan_form, window.parallel, 'HTTP и SOCKS5', 12),
+        (window.inventory_options.layout(), window.inventory_options.parallel, 'TCP', 500),
+    ):
+        limits = f'{field.minimum()}–{field.maximum()}'
+        assert limits in form.labelForField(field).text()
+        field.setValue(2)
+        assert field.toolTip() == field.accessibleDescription()
+        assert mode in field.toolTip() and limits in field.toolTip()
+        assert f'По умолчанию {default}.' in field.toolTip()

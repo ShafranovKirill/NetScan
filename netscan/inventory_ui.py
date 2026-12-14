@@ -31,6 +31,14 @@ class InventoryWorker(QThread):
         self.summary.emit(message)
 
 
+def parallel_label(field, title, mode):
+    limits = f'{field.minimum()}–{field.maximum()}'
+    hint = f'{mode} · Допустимо {limits}. По умолчанию {field.value()}.'
+    field.setToolTip(hint)
+    field.setAccessibleDescription(hint)
+    return f'{title} ({limits})'
+
+
 class InventoryOptions(QWidget):
     def __init__(self, settings):
         super().__init__()
@@ -45,10 +53,11 @@ class InventoryOptions(QWidget):
         self.timeout.setSuffix(' с')
         self.only_internet = CheckBox('Только с интернетом')
         self.reset()
+        parallel_title = parallel_label(self.parallel, 'Одновременных соединений', 'TCP')
         self.ports.setText(settings.value('inventory/ports', self.ports.text()))
         self.parallel.setValue(settings.value('inventory/concurrency', DEFAULT_CONCURRENCY, type=int))
         self.timeout.setValue(settings.value('inventory/timeout', 1., type=float))
-        for title, field in [('TCP-порты', self.ports), ('Одновременных соединений', self.parallel),
+        for title, field in [('TCP-порты', self.ports), (parallel_title, self.parallel),
                              ('Ожидание соединения', self.timeout)]:
             layout.addRow(title, field)
         self.only_internet.setChecked(settings.value('inventory/only_internet', False, type=bool))

@@ -158,3 +158,7 @@ Home checks HTTPS through the active Throne listener and shows the result inline
 ## 2026-12-14 · Home diagnostics
 
 Home keeps a compact status and opens the active connection details on demand. The two HTTPS probes measure response time, independently of Throne's first-hop latency and profile exit IP. A session change invalidates the displayed results. Speed and route comparison remain separate manual actions. The first-launch subnet list remains local because this repository is public. Tests exercise ordered first launch and subsequent edits using synthetic data.
+
+## 2026-12-14 · Scan settings in the diagnostics build
+
+Show the actual spin box ranges in both settings forms and the defaults in accessible tooltips. Retain the existing limits and saved preferences. The separate concurrency changes from fix/scan-limit-hints are excluded.
