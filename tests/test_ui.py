@@ -341,6 +341,39 @@ def test_mobile_preset_and_manual_override(window):
     assert policy['ozon.ru'] is None  # resolved to the selected HTTP source on apply
 
 
+def test_edit_filtered_route_and_protect_existing_domain(window):
+    routes = window.routes
+    routes.overrides = {
+        'first.example': {'id': -2, 'name': 'Напрямую'},
+        'second.example': {'id': 42, 'name': 'Профиль'},
+    }
+    routes.render_rules()
+    routes.search.setText('профиль')
+    assert routes.rules.isRowHidden(0) and not routes.rules.isRowHidden(1)
+    routes.domain.setText('first.example')
+    routes.outbound.setCurrentIndex(1)
+    routes.assign.click()
+    assert routes.overrides['first.example']['id'] == -2
+    routes.rules.selectRow(1)
+    routes.edit.click()
+    assert routes.domain.text() == 'second.example'
+    routes.set_outbounds([])
+    routes.assign.click()
+    assert routes.overrides['second.example']['id'] == 42
+    routes.outbound.setCurrentIndex(1)
+    routes.domain.setText('first.example')
+    routes.assign.click()
+    assert len(routes.overrides) == 2
+    routes.domain.setText('renamed.example')
+    routes.assign.click()
+    assert routes.overrides['renamed.example']['id'] == -1
+    assert 'second.example' not in routes.overrides
+    routes.search.setText('renamed')
+    routes.rules.selectRow(1)
+    routes.remove.click()
+    assert list(routes.overrides) == ['first.example']
+
+
 def test_paste_throne_settings_keeps_key_out_of_settings(window, monkeypatch):
     saved = []
     monkeypatch.setattr('netscan.routes_ui.save_throne_key', saved.append)

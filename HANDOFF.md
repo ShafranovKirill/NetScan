@@ -162,3 +162,12 @@ Home keeps a compact status and opens the active connection details on demand. T
 ## 2026-12-14 · Scan settings in the diagnostics build
 
 Show the actual spin box ranges in both settings forms and the defaults in accessible tooltips. Retain the existing limits and saved preferences. The separate concurrency changes from fix/scan-limit-hints are excluded.
+
+## 2026-12-14 · Fluent desktop 0.12.0
+
+Branch feat/fluent-desktop includes the local home-diagnostics changes through ec4fd70.
+Routes separates allowlists and per-domain rules. Search filters the displayed rows only.
+Use Edit for an existing domain. A missing target must be reselected before saving.
+The redesign also covers Home, the scan settings footer, empty tables and Throne setup.
+Checked at 1000×680 and 1180×760 with isolated settings. 55 targeted Qt tests passed.
+Local build uses work/socks5-check-venv/bin/python. Integration awaits design approval.

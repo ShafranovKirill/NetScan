@@ -12,6 +12,7 @@ from PySide6.QtGui import QPixmap
 from qfluentwidgets import PrimaryPushButton
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
+from netscan.appearance import section
 from netscan.connection_ui import capture, restore
 from netscan.throne import Throne, ThroneError, find_cli
 
@@ -70,16 +71,22 @@ class ThronePage(QWidget):
         self.offline = False
         self.checking_startup = False
         layout = QVBoxLayout(self)
+        layout.setSpacing(14)
         layout.addWidget(window.heading('Throne'))
         self.status = QLabel('Проверяем подключение…')
         self.status.setWordWrap(True)
+        self.status.setObjectName('routeStatus')
         layout.addWidget(self.status)
-        layout.addWidget(window.routes.api_controls)
+        setup, body = section('Подключение к локальному Throne')
+        body.addWidget(window.routes.api_controls)
+        layout.addWidget(setup)
+        recovery, tools = section('Восстановление настроек')
         actions = QHBoxLayout()
         actions.addWidget(window.button('Вернуться к прежнему подключению', lambda: window.connection_panel.restore_original()))
         actions.addWidget(window.button('Убрать добавленное NetScan', self.preview_reset))
         actions.addStretch()
-        layout.addLayout(actions)
+        tools.addLayout(actions)
+        layout.addWidget(recovery)
         self.result = QLabel()
         self.result.setWordWrap(True)
         layout.addWidget(self.result)

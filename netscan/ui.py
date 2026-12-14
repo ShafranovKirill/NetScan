@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel,
     QGroupBox, QFileDialog, QMessageBox, QProgressBar, QHeaderView, QStackedWidget, QFrame, QComboBox, QScrollArea)
 from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinBox, FluentIcon, Pivot, PrimaryPushButton,
                             LineEdit as QLineEdit, PushButton as QPushButton, SpinBox as QSpinBox, Theme)
-from netscan.appearance import apply_theme
+from netscan.appearance import apply_theme, table_message
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS, SOCKS5_PORT,
                           check_selected_proxy, check_socks5_proxy, proxy_download_speed)
 from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker, parallel_label
@@ -103,7 +103,7 @@ class Window(QMainWindow):
         brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
         brand.setAccessibleName('NetScan')
         brand.setPixmap(QPixmap(str(Path(__file__).with_name('data') / 'brand.png')).scaled(
-            150, 100, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            126, 78, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         side.addWidget(brand)
         self.nav = QListWidget(); self.nav.setObjectName('navigation')
         self.nav.addItems(['Главная', 'Сканирование', 'Маршруты', 'Подписки', 'Throne'])
@@ -112,6 +112,7 @@ class Window(QMainWindow):
                                       FluentIcon.LIBRARY, FluentIcon.LINK)):
             self.nav.item(index).setIcon(icon.icon(Theme.DARK))
             self.nav.item(index).setSizeHint(QSize(160, 43))
+        self.nav.setSpacing(2)
         self.nav.setFixedHeight(252); side.addWidget(self.nav)
         side.addStretch()
         self.queue_summary = QLabel(); self.queue_summary.setObjectName('muted'); self.queue_summary.setWordWrap(True)
@@ -189,6 +190,7 @@ class Window(QMainWindow):
         self.only_working = QCheckBox('Только рабочие'); self.only_working.toggled.connect(self.filter_rows)
         scan.addLayout(top)
         self.table = QTableWidget(0, 9)
+        self.table.setShowGrid(False)
         self.table.setHorizontalHeaderLabels(['Прокси', 'Состояние', 'Google', 'Example', 'Авторизация', 'HTTP', 'мс', 'Время', 'Мбит/с'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -202,7 +204,7 @@ class Window(QMainWindow):
         self.inventory_results.check.clicked.connect(self.check_inventory_selection)
         scan.addWidget(self.inventory_results, 1)
         self.inventory_results.hide()
-        self.empty = QLabel('Список пуст. Добавьте подсети и начните поиск.'); self.empty.setObjectName('muted'); scan.addWidget(self.empty)
+        self.empty = table_message(self.table, 'Здесь появятся результаты проверки')
         sharing = QHBoxLayout()
         self.share = self.button('Добавить в Throne', lambda: self.import_to_throne())
         self.share.setObjectName('primary')
@@ -259,7 +261,9 @@ class Window(QMainWindow):
         self.pages.addWidget(self.subscriptions)
 
         params_page = QWidget(); params_layout = QVBoxLayout(params_page); params_layout.setContentsMargins(0, 0, 0, 0); params_layout.setSpacing(20)
-        self.params = QWidget(); form = QFormLayout(self.params); form.setContentsMargins(0, 0, 0, 0); form.setHorizontalSpacing(28); form.setVerticalSpacing(14)
+        self.params = QFrame()
+        self.params.setObjectName('connectionStep')
+        form = QFormLayout(self.params); form.setContentsMargins(18, 14, 18, 14); form.setHorizontalSpacing(28); form.setVerticalSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.port = QSpinBox(); self.port.setRange(1, 65535); self.port.setValue(3128)
         self.parallel = QSpinBox(); self.parallel.setRange(1, 2000); self.parallel.setValue(12)
@@ -275,6 +279,9 @@ class Window(QMainWindow):
         self.primary.setEditText(self.settings.value('primary_network', DEFAULT_PRIMARY))
         self.primary.lineEdit().setPlaceholderText(DEFAULT_PRIMARY)
         form.addRow('Основная подсеть', self.primary)
+        access = QLabel('Авторизация')
+        access.setObjectName('stepHeading')
+        form.addRow(access)
         self.username = QLineEdit(); self.username.setPlaceholderText('Логин сети')
         self.password = QLineEdit(); self.password.setEchoMode(QLineEdit.EchoMode.Password); self.password.setPlaceholderText('Пароль сети')
         try:
@@ -294,7 +301,7 @@ class Window(QMainWindow):
         for setting in (self.scan_all, self.only_working, self.include_credentials):
             form.addRow(setting)
         self.scan_form = form
-        self.proxy_fields = (self.port, self.parallel, self.timeout, self.limit, self.username,
+        self.proxy_fields = (self.port, self.parallel, self.timeout, self.limit, access, self.username,
                              self.password, self.remember, show_password, note, self.only_working)
         self.inventory_options = InventoryOptions(self.settings)
         self.inventory_options.only_internet.toggled.connect(self.inventory_results.filter_internet)
@@ -304,18 +311,28 @@ class Window(QMainWindow):
         self.socks5_panel = self.build_socks5_panel()
         self.socks5_panel.hide()
         params_layout.addWidget(self.socks5_panel)
-        params_layout.addWidget(self.button('Вернуть настройки NetScan по умолчанию', self.reset_defaults),
-                                alignment=Qt.AlignmentFlag.AlignLeft)
         params_layout.addStretch()
-        params_layout.addWidget(self.button('Сохранить параметры', self.save_parameters), alignment=Qt.AlignmentFlag.AlignLeft)
-        self.settings_notice = QLabel(''); self.settings_notice.setObjectName('muted'); params_layout.addWidget(self.settings_notice)
+        settings_page = QWidget()
+        settings_layout = QVBoxLayout(settings_page)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
         settings_scroll = QScrollArea()
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
         settings_scroll.setWidget(params_page)
-        self.scan_tabs.addWidget(settings_scroll)
+        settings_layout.addWidget(settings_scroll, 1)
+        footer = QHBoxLayout()
+        footer.addWidget(self.button('Сбросить настройки', self.reset_defaults))
+        self.settings_notice = QLabel('')
+        self.settings_notice.setWordWrap(True)
+        self.settings_notice.setObjectName('muted')
+        footer.addWidget(self.settings_notice, 1)
+        save = PrimaryPushButton('Сохранить параметры')
+        save.clicked.connect(self.save_parameters)
+        footer.addWidget(save)
+        settings_layout.addLayout(footer)
+        self.scan_tabs.addWidget(settings_page)
         for key, title, page in [('results', 'Результаты', scan_page), ('subnets', 'Подсети', subnet_page),
-                                 ('settings', 'Параметры', settings_scroll)]:
+                                 ('settings', 'Параметры', settings_page)]:
             page.setObjectName(key)
             self.scan_navigation.addItem(key, title, lambda checked=False, page=page: self.scan_tabs.setCurrentWidget(page))
         self.scan_navigation.setCurrentItem('results')
