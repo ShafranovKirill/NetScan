@@ -611,3 +611,40 @@ def test_subscriptions_only_offer_list_refresh(window):
     assert 'Обновить список' in captions
     assert 'Обновить подписку' not in captions
     assert 'Обновить средствами Throne' not in captions
+
+
+def test_home_shows_diagnostics_without_hover(window):
+    live = window.connection_panel.live
+    live.display(live.serial, ('Доступен', 'TUN\nЧерез Throne · нет ответа в срок', True, False))
+    assert not live.label.isHidden()
+    assert live.label.text() == 'Через Throne · нет ответа в срок'
+    assert live.compare.isEnabled()
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_home_compare_uses_active_listener_and_system(window, monkeypatch, enabled):
+    from netscan import home_status
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    status = dict(state='running', tun=True, inbound=dict(enabled=enabled, port=2092))
+    calls = []
+
+    class LocalThrone:
+        def request(self, method, path):
+            assert (method, path) == ('GET', 'status')
+            return status
+
+    monkeypatch.setattr(home_status, 'Throne', lambda *args: LocalThrone())
+    monkeypatch.setattr(home_status, 'check_path', lambda proxy: calls.append(proxy) or 'доступен')
+    monkeypatch.setenv('NETSCAN_SMOKE_TEST', '1')
+    window.show()
+    live = window.connection_panel.live
+    loop = QEventLoop()
+    live.completed.connect(loop.quit)
+    QTimer.singleShot(2000, loop.quit)
+    live.compare.click()
+    loop.exec()
+    assert not live.busy
+    assert calls == (['http://127.0.0.1:2092', None] if enabled else [None])
+    assert 'Системный маршрут · доступен' in live.label.text()
+    assert ('Локальный вход Throne выключен' in live.label.text()) == (not enabled)

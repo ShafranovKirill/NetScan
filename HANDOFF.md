@@ -150,3 +150,7 @@ NetScan reads the saved Throne API key in the background. A locked or unavailabl
 ## 2026-12-12 · Subscription list and saved VPN selection
 
 The subscription page refreshes its local list from Throne. The commands to download subscription updates were removed from the page. Home flushes the VPN selection to settings when selected. A successful profile listing that omits the saved profile marks the selection unavailable and preserves it for a later refresh.
+
+## 2026-12-14 · Home route diagnostics
+
+Home checks HTTPS through the active Throne listener and shows the result inline. A 200 response requires body data. The dedicated 204 endpoint accepts an empty response. “Сравнить маршруты” also checks the OS route without an explicit proxy on demand. TUN can carry both paths, so the comparison cannot prove VPN bypass. No network settings are changed. Live outage not reproduced.
