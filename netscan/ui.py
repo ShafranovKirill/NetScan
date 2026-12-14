@@ -14,7 +14,7 @@ from qfluentwidgets import (CheckBox as QCheckBox, DoubleSpinBox as QDoubleSpinB
 from netscan.appearance import apply_theme
 from netscan.core import (Options, Scanner, Result, normalize_networks, host_count, MAX_HOSTS, SOCKS5_PORT,
                           check_selected_proxy, check_socks5_proxy, proxy_download_speed)
-from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker
+from netscan.inventory_ui import InventoryOptions, InventoryResults, InventoryWorker, parallel_label
 from netscan.networks import DEFAULT_PRIMARY, local_networks, prioritize
 from netscan.source_ui import SourceDialog
 from netscan.routes_ui import RoutesPage
@@ -263,9 +263,10 @@ class Window(QMainWindow):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.port = QSpinBox(); self.port.setRange(1, 65535); self.port.setValue(3128)
         self.parallel = QSpinBox(); self.parallel.setRange(1, 64); self.parallel.setValue(12)
+        parallel_title = parallel_label(self.parallel, 'Одновременных проверок', 'HTTP и SOCKS5')
         self.timeout = QDoubleSpinBox(); self.timeout.setRange(.2, 5); self.timeout.setSingleStep(.2); self.timeout.setValue(.8); self.timeout.setSuffix(' с')
         self.limit = QSpinBox(); self.limit.setRange(0, 10000); self.limit.setSpecialValueText('Без ограничения')
-        for label, field in [('Порт прокси', self.port), ('Одновременных проверок', self.parallel), ('Ожидание ответа порта', self.timeout), ('Остановиться после рабочих', self.limit)]:
+        for label, field in [('Порт прокси', self.port), (parallel_title, self.parallel), ('Ожидание ответа порта', self.timeout), ('Остановиться после рабочих', self.limit)]:
             field.setMaximumWidth(310); form.addRow(label, field)
         self.primary = QComboBox()
         self.primary.setEditable(True)
@@ -986,6 +987,7 @@ class Window(QMainWindow):
             live.again = False
             live.status_epoch += 1
             live.stop.set()
+            live.detail_stop.set()
             live.hide()
             self.routes.timer.stop()
             for dialog in self.findChildren(SourceDialog):

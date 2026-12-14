@@ -181,6 +181,7 @@ class ConnectionPanel(QFrame):
         card.addWidget(self.last_path)
         self.show_last_connection()
         self.live = HomeStatus(self)
+        card.addWidget(self.live.label)
         box.addWidget(history)
 
         actions = QHBoxLayout()

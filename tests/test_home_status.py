@@ -68,3 +68,45 @@ def test_system_timeout_and_dual_failure(monkeypatch):
     assert 'Проверьте системный маршрут' in home_status.diagnose('listener', True)
     monkeypatch.setattr(home_status, 'check_path', lambda proxy: 'нет ответа в срок')
     assert 'зависло' not in home_status.diagnose('listener', True)
+
+
+def test_details_measure_each_service_and_only_the_active_chain(monkeypatch):
+    import threading
+    from netscan import home_status
+
+    calls = []
+    real_client = httpx.Client
+
+    def request(req):
+        return httpx.Response(403 if req.url.host == 'example.com' else 204)
+
+    def open_client(**kwargs):
+        assert kwargs['proxy'] == 'http://localhost:9000' and not kwargs['trust_env']
+        return real_client(transport=httpx.MockTransport(request))
+
+    class Local:
+        def request(self, method, path):
+            assert (method, path) == ('GET', 'profiles/7/config')
+            return {'outbound': {'list': [1, 2]}}
+
+    def profile(client, ident, stop, kind):
+        calls.append((ident, kind))
+        return {'latency_ms': 32, 'ip_out': '192.0.2.7'}
+
+    monkeypatch.setattr(httpx, 'Client', open_client)
+    monkeypatch.setattr(home_status, 'profile_test', profile)
+    status = dict(state='running', profile=dict(id=7, type='chain'))
+    rows = home_status.connection_details(Local(), status, 'http://localhost:9000', threading.Event())
+    assert calls == [(1, 'latency'), (7, 'ip')]
+    assert rows['example.com'] == 'HTTP 403' and rows['Google'].endswith(' мс')
+    assert rows['Первый узел'] == '32 мс' and rows['IP выхода профиля'] == '192.0.2.7'
+
+
+def test_disabled_listener_never_falls_back_to_system_for_details(monkeypatch):
+    import threading
+    from netscan import home_status
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: 1 / 0)
+    monkeypatch.setattr(home_status, 'profile_test', lambda *args: {'ip_out': 'invalid'})
+    status = dict(state='running', profile=dict(id=7))
+    assert home_status.connection_details(None, status, None, threading.Event()) == {
+        'IP выхода профиля': 'Не определён'}
